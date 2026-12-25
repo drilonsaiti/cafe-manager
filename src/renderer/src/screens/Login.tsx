@@ -5,9 +5,11 @@ import {initials, msg} from '../util'
 import {errorText, useT} from '../i18n'
 import type {Employee, LoginResult} from '../../../shared/types'
 
-export default function Login({cafe, emps, onLogin}: {
+export default function Login({cafe, emps, note = '', onLogin}: {
     cafe: string;
     emps: Employee[];
+    /** shown above the names, e.g. after an automatic logout */
+    note?: string
     onLogin: (r: LoginResult) => void
 }) {
     const t = useT()
@@ -51,7 +53,8 @@ export default function Login({cafe, emps, onLogin}: {
         <div className="login">
             <h1>{cafe}</h1>
             <p className="mute">{t('chooseName')}</p>
-            {err && !pick && <div className="err">{err}</div>}
+            {note && !err && <div className="notice" role="status">{note}</div>}
+            {err && !pick && <div className="err" role="alert">{err}</div>}
             <div className="people">
                 {emps.map((e) => (
                     <button key={e.id} className="person" onClick={() => choose(e)}>
@@ -63,17 +66,17 @@ export default function Login({cafe, emps, onLogin}: {
             </div>
             {pick && (
                 <div className="overlay" onMouseDown={() => setPick(null)}>
-                    <div className="modal pin" role="dialog" aria-label="Enter PIN"
+                    <div className="modal pin" role="dialog" aria-modal="true" aria-label={t('enterPin')}
                          onMouseDown={(e) => e.stopPropagation()}>
                         <span className="avatar mid">{initials(pick.name)}</span>
                         <h3>{pick.name}</h3>
                         <div className="dots">{Array.from({length: Math.max(4, pin.length)}, (_, i) => <i key={i}
                                                                                                           className={i < pin.length ? 'on' : ''}/>)}</div>
-                        <div className="err">{err}</div>
+                        <div className="err" role="alert">{err}</div>
                         <div className="keys">
                             {['1', '2', '3', '4', '5', '6', '7', '8', '9', '⌫', '0', 'OK'].map((k) => (
                                 <button key={k} className={'btn' + (k === 'OK' ? ' primary' : '')}
-                                        aria-label={k === '⌫' ? 'Delete' : k} onClick={() => {
+                                        aria-label={k === '⌫' ? t('deleteDigit') : k === 'OK' ? t('ok') : k} onClick={() => {
                                     if (k === '⌫') setPin((p) => p.slice(0, -1))
                                     else if (k === 'OK') go.current()
                                     else setPin((p) => (p.length < 8 ? p + k : p))

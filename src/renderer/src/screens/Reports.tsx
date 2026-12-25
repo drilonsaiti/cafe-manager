@@ -20,11 +20,24 @@ export default function Reports() {
     const cur = settings.currency
     const [from, to] = bounds(range)
 
+    const [loading, setLoading] = useState(false)
+    // Only the answer for the period currently chosen is shown (a slower earlier answer is ignored).
     useEffect(() => {
+        let live = true
         setProductPage(0)
         setInventoryPage(0)
-        api.report(from, to).then(setR)
-    }, [from, to])
+        setLoading(true)
+        api.report(from, to).then((x) => {
+            if (live) setR(x)
+        }).catch((e) => {
+            if (live) toast(msg(e), 'err')
+        }).finally(() => {
+            if (live) setLoading(false)
+        })
+        return () => {
+            live = false
+        }
+    }, [from, to, toast])
 
     const csv = async (): Promise<void> => {
         try {
@@ -64,6 +77,7 @@ export default function Reports() {
                 </div>
             </div>
             <RangePicker value={range} onChange={setRange}/>
+            {loading && <p className="mute" aria-live="polite">{t('loading')}</p>}
             <h2 className="printonly">{settings.cafeName} · {dateStr(from)} – {dateStr(to - 1)}</h2>
             {r && (
                 <>
@@ -132,6 +146,10 @@ export default function Reports() {
                                 n: r.voids.count,
                                 amount: money(r.voids.cents, cur)
                             })}</p>
+                            {r.deleted.count > 0 && <p className="notice">{t('deletedLine', {
+                                n: r.deleted.count,
+                                amount: money(r.deleted.cents, cur)
+                            })}</p>}
                         </div>
                     </div>
                     <section>

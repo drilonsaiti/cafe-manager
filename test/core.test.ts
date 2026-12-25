@@ -1,0 +1,319 @@
+import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest'
+import {existsSync, readdirSync, readFileSync, rmSync} from 'node:fs'
+import {join} from 'node:path'
+import {dataDir, electronMock} from './setup'
+
+vi.mock('electron', () => electronMock)
+const fsState = vi.hoisted(() => ({failCopy: false}))
+vi.mock('node:fs', async (orig) => {
+    const real = await orig<typeof import('node:fs')>()
+    return {
+        ...real, default: real,
+        copyFileSync: (...a: Parameters<typeof real.copyFileSync>) => {
+            if (fsState.failCopy) throw new Error('EBUSY: file is locked')
+            return real.copyFileSync(...a)
+        }
+    }
+})
+// The reports worker thread is replaced by the same functions running on the test connection.
+vi.mock('../src/main/reportsClient', async () => {
+    const db = await import('../src/main/db')
+    const r = await import('../src/main/reports')
+    return {
+        runReport: async (f: number, t: number) => r.buildReport(db.db, f, t),
+        runCsv: async (f: number, t: number, out: string) => r.writeCsv(db.db, f, t, out),
+        shutdownReports: async () => undefined
+    }
+})
+
+const dbm = await import('../src/main/db')
+const {api, checkBackupFile} = await import('../src/main/api')
+const sec = await import('../src/main/security')
+const {buildReport, csvCell, writeCsv} = await import('../src/main/reports')
+const {VOID_GRACE_MS} = await import('../src/shared/types')
+
+const T0 = new Date(2026, 5, 1, 12, 0, 0).getTime()
+let clock = T0
+const at = (ms: number): void => {
+    clock = ms
+    vi.setSystemTime(ms)
+}
+const later = (ms: number): void => at(clock + ms)
+
+let file = ''
+let n = 0
+beforeEach(async () => {
+    vi.useFakeTimers({toFake: ['Date']})
+    at(T0)
+    file = join(dataDir, `t${n++}.db`)
+    dbm.openDb(file)
+    dbm.invalidateSettings()
+    // a known admin (with PIN) and a staff member
+    sec.setSession(null)
+    dbm.run("UPDATE employees SET name='Boss', pin_hash=? WHERE id=1", await sec.hashPin('1234'))
+    dbm.run("INSERT INTO employees(id, name, is_admin) VALUES (2, 'Ana', 0)")
+})
+afterEach(() => {
+    sec.setSession(null)
+    dbm.closeDb()
+    vi.useRealTimers()
+})
+
+const asAdmin = () => sec.setSession({id: 1, name: 'Boss', isAdmin: 1})
+const asStaff = () => sec.setSession({id: 2, name: 'Ana', isAdmin: 0})
+const pid = (name: string): number => dbm.one<{ id: number }>('SELECT id FROM products WHERE name=?', name)!.id
+const voidRows = () => dbm.all<{ qty: number; employee_name: string; order_id: number }>('SELECT qty, employee_name, order_id FROM voids')
+const qty = (name: string): number => dbm.one<{ quantity: number }>('SELECT quantity FROM products WHERE name=?', name)!.quantity
+
+describe('database upgrade', () => {
+    it('creates the current schema on a new database and can run again', () => {
+        expect(dbm.db.pragma('user_version', {simple: true})).toBe(5)
+        expect(() => dbm.migrate()).not.toThrow()
+    })
+
+    it('recovers when a previous upgrade stopped half-way (column exists, version not saved)', () => {
+        dbm.db.pragma('user_version = 3')
+        dbm.db.exec('DROP TABLE audit_log; DROP TABLE login_fails')
+        expect(() => dbm.migrate()).not.toThrow()
+        expect(dbm.db.pragma('user_version', {simple: true})).toBe(5)
+        expect(dbm.one("SELECT 1 FROM sqlite_master WHERE name='audit_log'")).toBeTruthy()
+    })
+
+    it('upgrades a version 4 database without blocking sales', () => {
+        dbm.db.exec('UPDATE products SET quantity = 0')
+        dbm.db.pragma('user_version = 4')
+        dbm.migrate()
+        asStaff()
+        expect(api.addItem(1, pid('Espresso'))!.items[0].qty).toBe(1)
+    })
+})
+
+describe('stock', () => {
+    it('never blocks a product that does not track stock', () => {
+        asStaff()
+        for (let i = 0; i < 25; i++) api.addItem(1, pid('Water'))
+        expect(api.getTableOrder(1)!.items[0].qty).toBe(25)
+    })
+
+    it('blocks tracked products at 0, also through the + button, and gives units back on removal', () => {
+        asAdmin()
+        const p = api.listProducts().find((x) => x.name === 'Fanta')!
+        api.saveProduct({...p, quantity: 2, trackStock: true, active: true})
+        asStaff()
+        const o = api.addItem(1, p.id)!
+        api.changeQty(o.items[0].id, 1)
+        expect(qty('Fanta')).toBe(0)
+        expect(() => api.changeQty(o.items[0].id, 1)).toThrow('Product out of stock')
+        expect(() => api.addItem(2, p.id)).toThrow('Product out of stock')
+        expect(api.getStock()).toContainEqual([p.id, 0])
+        api.removeItem(o.items[0].id)
+        expect(qty('Fanta')).toBe(2)
+    })
+})
+
+describe('voids', () => {
+    it('removing a just-added item is silent, a served one is a void', () => {
+        asStaff()
+        let o = api.addItem(1, pid('Espresso'))!
+        o = api.addItem(1, pid('Espresso'))!
+        api.changeQty(o.items[0].id, -1)
+        expect(voidRows()).toHaveLength(0)
+        later(VOID_GRACE_MS + 1000)
+        api.removeItem(o.items[0].id)
+        expect(voidRows()).toEqual([expect.objectContaining({qty: 1, employee_name: 'Ana'})])
+    })
+
+    it('a unit added to an old line can be taken back without a void', () => {
+        asStaff()
+        let o = api.addItem(1, pid('Espresso'))!
+        later(10 * 60_000)
+        o = api.changeQty(o.items[0].id, 1)! // a new unit on a line created 10 minutes ago
+        api.changeQty(o.items[0].id, -1)
+        expect(voidRows()).toHaveLength(0)
+        // removing the line now: the old unit is served -> exactly one void
+        api.removeItem(o.items[0].id)
+        expect(voidRows()).toEqual([expect.objectContaining({qty: 1})])
+    })
+})
+
+describe('deleting orders', () => {
+    it('an open order with served items is cancelled and its voids are recorded and kept', () => {
+        asStaff()
+        const o = api.addItem(1, pid('Espresso'))!
+        api.addItem(1, pid('Espresso'))
+        later(VOID_GRACE_MS + 1000)
+        const line = api.addItem(1, pid('Water'))!.items.find((i) => i.name === 'Water')!
+        api.changeQty(line.id, 1)
+        later(VOID_GRACE_MS + 1000)
+        api.removeItem(line.id) // 2 waters voided first
+        api.addItem(1, pid('Cappuccino')) // fresh, not served
+        api.deleteOrder(o.id)
+        expect(voidRows().map((v) => v.qty).sort()).toEqual([2, 2])
+        expect(dbm.one<{ status: string }>('SELECT status FROM orders WHERE id=?', o.id)!.status).toBe('CANCELLED')
+        expect(api.getTableOrder(1)).toBeNull()
+    })
+
+    it('an open order with nothing served disappears without a trace', () => {
+        asStaff()
+        const o = api.addItem(1, pid('Espresso'))!
+        api.deleteOrder(o.id)
+        expect(dbm.one('SELECT 1 FROM orders WHERE id=?', o.id)).toBeUndefined()
+        expect(voidRows()).toHaveLength(0)
+    })
+
+    it('only an admin deletes a paid order, and it shows in the audit log and the report', () => {
+        asStaff()
+        const o = api.addItem(1, pid('Heineken'))!
+        api.payOrder(o.id, 'CASH')
+        expect(() => api.deleteOrder(o.id)).toThrow('Only an admin')
+        asAdmin()
+        api.deleteOrder(o.id)
+        const r = buildReport(dbm.db, T0 - 864e5, T0 + 864e5)
+        expect(r.deleted).toEqual({count: 1, cents: 250})
+        expect(r.revenue).toBe(0)
+    })
+})
+
+describe('payments', () => {
+    it('split bill pays the chosen units and leaves the rest on the table', () => {
+        asStaff()
+        let o = api.addItem(3, pid('Espresso'))!
+        o = api.addItem(3, pid('Espresso'))!
+        o = api.addItem(3, pid('Coca-Cola'))!
+        const esp = o.items.find((i) => i.name === 'Espresso')!
+        const r = api.payItems(o.id, 'CASH', [[esp.id, 1]])
+        expect(r.paid.totalCents).toBe(100)
+        expect(r.paid.status).toBe('PAID')
+        expect(r.rest.totalCents).toBe(250)
+        expect(api.getTableOrder(3)!.id).toBe(o.id)
+        const all = api.payItems(o.id, 'CARD', r.rest.items.map((i) => [i.id, i.qty]))
+        expect(all.paid.status).toBe('PAID')
+        expect(api.getTableOrder(3)).toBeNull()
+        const rep = buildReport(dbm.db, T0 - 864e5, T0 + 864e5)
+        expect(rep.revenue).toBe(350)
+        expect(rep.orders).toBe(2)
+    })
+
+    it('refuses to split more than is on the order', () => {
+        asStaff()
+        const o = api.addItem(3, pid('Espresso'))!
+        expect(() => api.payItems(o.id, 'CASH', [[o.items[0].id, 5]])).toThrow('Item not found')
+    })
+
+    it('reset saves a backup first and is written to the audit log', async () => {
+        asAdmin()
+        await api.resetBusinessData('DELETE ALL DATA')
+        expect(readdirSync(join(dataDir, 'backups')).some((f) => f.startsWith('before-reset-'))).toBe(true)
+        expect(dbm.one("SELECT 1 FROM audit_log WHERE action='business-data-reset'")).toBeTruthy()
+    })
+})
+
+describe('employees and login', () => {
+    it('an admin cannot be saved without a PIN', async () => {
+        asAdmin()
+        await expect(api.saveEmployee({name: 'New boss', isAdmin: true, active: true})).rejects.toThrow('An admin needs a PIN')
+        await expect(api.saveEmployee({id: 1, name: 'Boss', isAdmin: true, active: true, pin: null})).rejects.toThrow('An admin needs a PIN')
+        await expect(api.saveEmployee({name: 'New boss', isAdmin: true, active: true, pin: '4321'})).resolves.toBeUndefined()
+    })
+
+    it('an admin without a PIN must set one before doing anything else', async () => {
+        dbm.run('UPDATE employees SET pin_hash=NULL WHERE id=1')
+        const r = await api.login(1, '')
+        expect(r.mustSetPin).toBe(true)
+        expect(() => sec.authorize('report')).toThrow('Set your PIN first')
+        await api.setOwnPin('2468')
+        expect(() => sec.authorize('report')).not.toThrow()
+    })
+
+    it('demoting yourself updates the session at once', async () => {
+        await api.saveEmployee({name: 'Second', isAdmin: true, active: true, pin: '1111'})
+        asAdmin()
+        const r = await api.saveEmployee({id: 1, name: 'Boss', isAdmin: false, active: true})
+        expect(r).toEqual({user: {id: 1, name: 'Boss', isAdmin: 0}})
+        expect(() => sec.authorize('report')).toThrow('Only an admin')
+    })
+
+    it('wrong PINs lock the employee, and the lock survives a restart', async () => {
+        for (let i = 0; i < 5; i++) await expect(api.login(1, '0000')).rejects.toThrow('Wrong PIN')
+        dbm.closeDb()
+        dbm.openDb(file) // "restart"
+        await expect(api.login(1, '1234')).rejects.toThrow(/Too many wrong PINs/)
+        later(31_000)
+        await expect(api.login(1, '1234')).resolves.toMatchObject({mustSetPin: false})
+    })
+
+    it('an idle admin session ends by itself, staff sessions do not', async () => {
+        await api.login(1, '1234')
+        sec.authorize('report', clock + 60_000)
+        expect(() => sec.authorize('report', clock + 60_000 + 6 * 60_000)).toThrow('Session expired')
+        asStaff()
+        expect(() => sec.authorize('listTables', clock + 3 * 3600_000)).not.toThrow()
+    })
+})
+
+describe('security helpers', () => {
+    it('only accepts the exact app page', () => {
+        sec.setAppUrl('file:///C:/Program%20Files/Cafe/resources/app.asar/out/renderer/index.html')
+        expect(sec.isAppUrl('file:///C:/Program%20Files/Cafe/resources/app.asar/out/renderer/index.html#x')).toBe(true)
+        expect(sec.isAppUrl('file:///C:/Users/x/Downloads/out/renderer/index.html')).toBe(false)
+        sec.setAppUrl('http://localhost:5173/')
+        expect(sec.isAppUrl('http://localhost:5173/index.html')).toBe(true)
+        expect(sec.isAppUrl('http://localhost:5174/')).toBe(false)
+    })
+
+    it('printer shares must be on this PC', () => {
+        asAdmin()
+        expect(() => api.saveSettings({escposTarget: '\\\\evil.example.com\\share'})).toThrow('Printer address looks wrong')
+        expect(() => api.saveSettings({escposTarget: '\\\\localhost\\POS80'})).not.toThrow()
+        expect(() => api.saveSettings({escposTarget: '192.168.1.50:9100'})).not.toThrow()
+    })
+
+    it('removes control characters from names', () => {
+        expect(sec.text('Esp\u001b@resso\nlarge', 'Name')).toBe('Esp @resso large')
+    })
+})
+
+describe('CSV export', () => {
+    it('keeps negative numbers numeric and neutralises formulas in text', () => {
+        expect(csvCell(-0.5)).toBe('-0,50')
+        expect(csvCell(12)).toBe('12')
+        expect(csvCell('-5 Table')).toBe(`"'-5 Table"`)
+        expect(csvCell('=HYPERLINK("x")')).toBe(`"'=HYPERLINK(""x"")"`)
+    })
+
+    it('writes every paid order with cost and profit', () => {
+        asAdmin()
+        const w = api.listProducts().find((p) => p.name === 'Water')!
+        api.saveProduct({...w, trackStock: !!w.trackStock, costCents: 150, active: true})
+        asStaff()
+        const o = api.addItem(1, pid('Water'))!
+        api.payOrder(o.id, 'CASH')
+        const out = join(dataDir, 'export.csv')
+        expect(writeCsv(dbm.db, T0 - 864e5, T0 + 864e5, out)).toBe(1)
+        const line = readFileSync(out, 'utf8').trim().split('\r\n')[1].split(';')
+        expect(line.slice(-3)).toEqual(['1', '1,50', '-0,50'])
+    })
+})
+
+describe('restore', () => {
+    it('rejects foreign files and keeps working when the copy fails', async () => {
+        expect(() => checkBackupFile(join(dataDir, 'nope.db'))).toThrow('not a valid')
+        asAdmin()
+        const good = join(dataDir, 'good-backup.db')
+        await dbm.makeBackup(good)
+        electronMock.dialog.showOpenDialog.mockResolvedValueOnce({canceled: false, filePaths: [good]})
+        electronMock.dialog.showMessageBox.mockResolvedValueOnce({response: 1})
+        fsState.failCopy = true
+        try {
+            await expect(api.restoreBackup()).rejects.toThrow('Nothing was changed')
+        } finally {
+            fsState.failCopy = false
+        }
+        // the database was reopened: the till keeps working
+        asStaff()
+        expect(api.addItem(1, pid('Water'))).toBeTruthy()
+        expect(electronMock.app.relaunch).not.toHaveBeenCalled()
+        rmSync(good)
+        expect(existsSync(good)).toBe(false)
+    })
+})

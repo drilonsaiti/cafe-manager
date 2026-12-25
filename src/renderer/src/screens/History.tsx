@@ -21,10 +21,19 @@ export default function History() {
     const cur = settings.currency
     const admin = !!user.isAdmin
 
+    // Only the answer for the period currently chosen is shown (a slower earlier answer is ignored).
     useEffect(() => {
-        const [a, b] = bounds(range);
-        api.listOrders(a, b).then(setPage)
-    }, [range])
+        let live = true
+        const [a, b] = bounds(range)
+        api.listOrders(a, b).then((p) => {
+            if (live) setPage(p)
+        }).catch((e) => {
+            if (live) toast(msg(e), 'err')
+        })
+        return () => {
+            live = false
+        }
+    }, [range, toast])
 
     const show = async (id: number): Promise<void> => {
         try {
@@ -35,8 +44,12 @@ export default function History() {
     }
     const reprint = async (): Promise<void> => {
         if (!open) return
-        const r = await api.printOrder(open.id)
-        toast(r.ok ? t('sentToPrinter') : r.error ?? t('printFailed'), r.ok ? 'ok' : 'err')
+        try {
+            const r = await api.printOrder(open.id)
+            toast(r.ok ? t('sentToPrinter') : r.error ?? t('printFailed'), r.ok ? 'ok' : 'err')
+        } catch (e) {
+            toast(msg(e), 'err')
+        }
     }
     const showPreview = async (): Promise<void> => {
         if (!open) return
@@ -71,7 +84,13 @@ export default function History() {
                 </thead>
                 <tbody>
                 {page.rows.map((r) => (
-                    <tr key={r.id} className="click" onClick={() => show(r.id)}>
+                    <tr key={r.id} className="click" tabIndex={0} aria-label={`${t('colOrder')} #${r.id}`}
+                        onClick={() => show(r.id)} onKeyDown={(e) => {
+                        if (e.key === 'Enter' || e.key === ' ') {
+                            e.preventDefault()
+                            void show(r.id)
+                        }
+                    }}>
                         <td>#{r.id}</td>
                         <td>{dateStr(r.closedAt)}</td>
                         <td>{clock(r.openedAt)}</td>
@@ -132,7 +151,7 @@ export default function History() {
                                         onPrint={settings.printMode !== 'none' ? reprint : undefined}/>}
                 </>
             )}
-            {deleteOrder && <Modal title={t('deleteOrder')} onClose={() => setDeleteOrder(null)}>
+            {deleteOrder && <Modal title={t('deleteOrder')} onClose={() => setDeleteOrder(null)} dismissable={false}>
                 <p className="mute">{t('deleteOrderWarning', {id: deleteOrder.id})}</p>
                 <label className="field">{t('typeDelete')}<input value={deleteText} onChange={(e) => setDeleteText(e.target.value)}/></label>
                 <button className="btn danger" disabled={deleteText !== 'DELETE'} onClick={async () => {

@@ -1,28 +1,71 @@
 import type {ReactNode} from 'react'
-import {useEffect} from 'react'
+import {useEffect, useRef} from 'react'
 import {IconClose, IconPrinter} from './icons'
 import {useT} from './i18n'
 import type {Row} from '../../main/print'
 import type {Range, RangeKind} from './util'
 
-export function Modal({title, onClose, children, wide}: {
+// Open dialogs, newest last: only the top one reacts to Escape and keeps the keyboard focus.
+const stack: object[] = []
+const FOCUSABLE = 'button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [tabindex]:not([tabindex="-1"])'
+
+/**
+ * dismissable=false: a tap next to the dialog does not close it (payments, confirmations: a stray touch on a
+ * touchscreen must not cancel them). Close button and Escape always work.
+ */
+export function Modal({title, onClose, children, wide, dismissable = true, className = '', focusField = true}: {
     title: string;
     onClose: () => void;
     children: ReactNode;
     wide?: boolean
+    dismissable?: boolean
+    className?: string
+    /** false: start on the first button, not a text field (no on-screen keyboard popping up on a touchscreen) */
+    focusField?: boolean
 }) {
     const t = useT()
+    const box = useRef<HTMLDivElement>(null)
+    const close = useRef(onClose)
+    close.current = onClose
     useEffect(() => {
+        const me = {}
+        stack.push(me)
+        const before = document.activeElement as HTMLElement | null
+        // focus the first field, or else the first button that is not the close button
+        const el = box.current
+        const first = (focusField ? el?.querySelector<HTMLElement>('input:not(:disabled), select:not(:disabled), textarea:not(:disabled)') : null)
+            ?? [...(el?.querySelectorAll<HTMLElement>(FOCUSABLE) ?? [])].find((x) => !x.classList.contains('icon-btn'))
+        first?.focus()
         const h = (e: KeyboardEvent): void => {
-            if (e.key === 'Escape') onClose()
+            if (stack[stack.length - 1] !== me) return
+            if (e.key === 'Escape') {
+                e.stopPropagation()
+                close.current()
+            } else if (e.key === 'Tab' && el) {
+                const items = [...el.querySelectorAll<HTMLElement>(FOCUSABLE)]
+                if (!items.length) return
+                const i = items.indexOf(document.activeElement as HTMLElement)
+                if (e.shiftKey && i <= 0) {
+                    e.preventDefault()
+                    items[items.length - 1].focus()
+                } else if (!e.shiftKey && i === items.length - 1) {
+                    e.preventDefault()
+                    items[0].focus()
+                }
+            }
         }
         window.addEventListener('keydown', h)
-        return () => window.removeEventListener('keydown', h)
-    }, [onClose])
+        return () => {
+            window.removeEventListener('keydown', h)
+            stack.splice(stack.indexOf(me), 1)
+            if (before?.isConnected) before.focus()
+        }
+    }, [])
     return (
-        <div className="overlay" onMouseDown={onClose}>
-            <div className={'modal' + (wide ? ' wide' : '')} role="dialog" aria-label={title}
-                 onMouseDown={(e) => e.stopPropagation()}>
+        <div className="overlay" onMouseDown={(e) => {
+            if (dismissable && e.target === e.currentTarget) onClose()
+        }}>
+            <div ref={box} className={'modal' + (wide ? ' wide' : '') + (className ? ' ' + className : '')} role="dialog" aria-modal="true" aria-label={title}>
                 <header><h3>{title}</h3>
                     <button className="icon-btn" aria-label={t('close')} onClick={onClose}><IconClose/></button>
                 </header>
@@ -41,7 +84,7 @@ export function Confirm({title, text, yes, onYes, onNo}: {
 }) {
     const t = useT()
     return (
-        <Modal title={title} onClose={onNo}>
+        <Modal title={title} onClose={onNo} dismissable={false}>
             <p className="mute para">{text}</p>
             <div className="row2">
                 <button className="btn big" onClick={onNo}>{t('cancel')}</button>

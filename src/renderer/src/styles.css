@@ -1446,3 +1446,200 @@ html[data-theme="dark"] .placeholder { background: var(--surface) }
         max-height: none
     }
 }
+
+/* ---------- added in the review fixes ---------- */
+html, button, .tile, .prod {
+    touch-action: manipulation
+}
+
+.overlay {
+    overscroll-behavior: contain
+}
+
+/* stock on product buttons */
+.prod .stock {
+    display: block;
+    font-style: normal;
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--free)
+}
+
+.prod .stock.low {
+    color: #a86f00
+}
+
+.prod.out, .prod:disabled {
+    opacity: .55;
+    cursor: not-allowed
+}
+
+.prod.out .stock {
+    color: var(--busy)
+}
+
+/* "More" menu on the order header */
+.more-wrap {
+    position: relative
+}
+
+.more-menu {
+    position: absolute;
+    right: 0;
+    top: calc(100% + 6px);
+    z-index: 20;
+    min-width: 200px;
+    background: var(--surface);
+    border: 1px solid var(--line);
+    border-radius: var(--r-md);
+    box-shadow: var(--pop);
+    padding: 6px
+}
+
+.more-menu button {
+    display: block;
+    width: 100%;
+    min-height: 48px;
+    text-align: left;
+    padding: 0 14px;
+    border: 0;
+    border-radius: var(--r-sm);
+    background: transparent;
+    font: inherit;
+    font-weight: 600;
+    color: var(--ink);
+    cursor: pointer
+}
+
+.more-menu button:hover, .more-menu button:focus-visible {
+    background: var(--hover)
+}
+
+.more-menu .danger-text {
+    color: var(--busy)
+}
+
+/* split bill */
+.split-bill > div {
+    align-items: center;
+    padding: 4px 0
+}
+
+.split-bill > div.on {
+    font-weight: 700
+}
+
+.split-bill > p {
+    display: block;
+    margin: 4px 0 8px
+}
+
+.split-bill .stepper {
+    gap: 2px
+}
+
+.split-bill .stepper .btn.sm {
+    margin-left: 6px;
+    min-height: 36px
+}
+
+/* cash: received -> change */
+.cash-calc {
+    display: grid;
+    gap: 8px;
+    margin: 10px 0
+}
+
+.cash-calc .field input {
+    font-size: 22px;
+    font-variant-numeric: tabular-nums
+}
+
+.cash-calc .quick {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px
+}
+
+.cash-calc .change {
+    display: flex;
+    justify-content: space-between;
+    align-items: baseline;
+    padding: 10px 14px;
+    border-radius: var(--r-md);
+    background: var(--free-bg);
+    border: 1px solid var(--free-line);
+    color: var(--free);
+    font-weight: 600
+}
+
+.cash-calc .change b {
+    font-size: 28px;
+    font-variant-numeric: tabular-nums
+}
+
+.cash-calc .change.short {
+    background: var(--busy-bg);
+    border-color: var(--busy-line);
+    color: var(--busy)
+}
+
+/* choosing a PIN after the first admin login */
+.setpin {
+    width: min(440px, 92vw);
+    display: grid;
+    gap: 10px;
+    text-align: left
+}
+
+.setpin input {
+    font-size: 24px;
+    letter-spacing: .3em
+}
+
+.login .notice {
+    margin: 0 auto 12px;
+    max-width: 520px
+}
+
+/* keyboard focus on clickable table rows and category rows */
+.grid-table tr.click:focus-visible td {
+    background: var(--hover-accent)
+}
+
+html[data-theme="dark"] .more-menu button {
+    color: inherit
+}
+
+/* dialogs scroll as a whole instead of squeezing their contents */
+.modal > * {
+    flex-shrink: 0
+}
+
+.modal.pay {
+    width: min(560px, 94vw);
+    gap: 12px
+}
+
+.modal.pay .paytotal b {
+    font-size: 44px
+}
+
+.modal.pay .split-bill {
+    max-height: 34vh
+}
+
+.cash-calc .quick .btn.sm {
+    flex: 1 1 0;
+    min-width: 0
+}
+
+/* the Pay buttons stay visible while the dialog scrolls */
+.modal.pay > .row2:last-child {
+    position: sticky;
+    bottom: -20px;
+    margin-bottom: -20px;
+    padding: 12px 0 20px;
+    background: var(--surface);
+    box-shadow: 0 -10px 12px -10px rgba(15, 22, 32, .15)
+}

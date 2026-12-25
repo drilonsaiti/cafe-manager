@@ -38,194 +38,41 @@ export const DEFAULTS: Settings = {
     silentPrint: '0',
     escposTarget: '',
     paperChars: '48',
-    keyboardShortcuts: '0'
+    keyboardShortcuts: '0',
+    adminIdleMin: '5' // an admin session ends after this many idle minutes ('0' = never)
 }
 
 const SCHEMA = `
-    CREATE TABLE IF NOT EXISTS employees
-    (
-        id
-        INTEGER
-        PRIMARY
-        KEY,
-        name
-        TEXT
-        NOT
-        NULL,
-        pin_hash
-        TEXT,
-        is_admin
-        INTEGER
-        NOT
-        NULL
-        DEFAULT
-        0,
-        active
-        INTEGER
-        NOT
-        NULL
-        DEFAULT
-        1
-    );
-    CREATE TABLE IF NOT EXISTS cafe_tables
-    (
-        id
-        INTEGER
-        PRIMARY
-        KEY,
-        name
-        TEXT
-        NOT
-        NULL,
-        sort
-        INTEGER
-        NOT
-        NULL
-        DEFAULT
-        0,
-        active
-        INTEGER
-        NOT
-        NULL
-        DEFAULT
-        1
-    );
-    CREATE TABLE IF NOT EXISTS categories
-    (
-        id
-        INTEGER
-        PRIMARY
-        KEY,
-        name
-        TEXT
-        NOT
-        NULL,
-        sort
-        INTEGER
-        NOT
-        NULL
-        DEFAULT
-        0,
-        active
-        INTEGER
-        NOT
-        NULL
-        DEFAULT
-        1
-    );
-    CREATE TABLE IF NOT EXISTS products
-    (
-        id
-        INTEGER
-        PRIMARY
-        KEY,
-        category_id
-        INTEGER
-        NOT
-        NULL
-        REFERENCES
-        categories
-    (
-        id
-    ),
+    CREATE TABLE IF NOT EXISTS employees (
+        id INTEGER PRIMARY KEY, name TEXT NOT NULL, pin_hash TEXT,
+        is_admin INTEGER NOT NULL DEFAULT 0, active INTEGER NOT NULL DEFAULT 1);
+    CREATE TABLE IF NOT EXISTS cafe_tables (
+        id INTEGER PRIMARY KEY, name TEXT NOT NULL, sort INTEGER NOT NULL DEFAULT 0, active INTEGER NOT NULL DEFAULT 1);
+    CREATE TABLE IF NOT EXISTS categories (
+        id INTEGER PRIMARY KEY, name TEXT NOT NULL, sort INTEGER NOT NULL DEFAULT 0, active INTEGER NOT NULL DEFAULT 1);
+    CREATE TABLE IF NOT EXISTS products (
+        id INTEGER PRIMARY KEY, category_id INTEGER NOT NULL REFERENCES categories (id),
         name TEXT NOT NULL, price_cents INTEGER NOT NULL, active INTEGER NOT NULL DEFAULT 1, sort INTEGER NOT NULL DEFAULT 0);
-    CREATE TABLE IF NOT EXISTS orders
-    (
-        id
-        INTEGER
-        PRIMARY
-        KEY,
-        table_id
-        INTEGER
-        NOT
-        NULL
-        REFERENCES
-        cafe_tables
-    (
-        id
-    ), table_name TEXT NOT NULL,
+    CREATE TABLE IF NOT EXISTS orders (
+        id INTEGER PRIMARY KEY, table_id INTEGER NOT NULL REFERENCES cafe_tables (id), table_name TEXT NOT NULL,
         employee_id INTEGER, employee_name TEXT,
         status TEXT NOT NULL DEFAULT 'OPEN', opened_at INTEGER NOT NULL, closed_at INTEGER,
         total_cents INTEGER NOT NULL DEFAULT 0);
-    CREATE UNIQUE INDEX IF NOT EXISTS one_open_per_table ON orders(table_id) WHERE status='OPEN';
-    CREATE INDEX IF NOT EXISTS idx_orders_closed ON orders(status, closed_at);
-    CREATE TABLE IF NOT EXISTS order_items
-    (
-        id
-        INTEGER
-        PRIMARY
-        KEY,
-        order_id
-        INTEGER
-        NOT
-        NULL
-        REFERENCES
-        orders
-    (
-        id
-    ) ON DELETE CASCADE,
+    CREATE UNIQUE INDEX IF NOT EXISTS one_open_per_table ON orders (table_id) WHERE status = 'OPEN';
+    CREATE INDEX IF NOT EXISTS idx_orders_closed ON orders (status, closed_at);
+    CREATE TABLE IF NOT EXISTS order_items (
+        id INTEGER PRIMARY KEY, order_id INTEGER NOT NULL REFERENCES orders (id) ON DELETE CASCADE,
         product_id INTEGER, name TEXT NOT NULL, price_cents INTEGER NOT NULL,
         qty INTEGER NOT NULL, printed_qty INTEGER NOT NULL DEFAULT 0);
-    CREATE INDEX IF NOT EXISTS idx_items_order ON order_items(order_id);
-    CREATE TABLE IF NOT EXISTS payments
-    (
-        id
-        INTEGER
-        PRIMARY
-        KEY,
-        order_id
-        INTEGER
-        NOT
-        NULL
-        REFERENCES
-        orders
-    (
-        id
-    ),
+    CREATE INDEX IF NOT EXISTS idx_items_order ON order_items (order_id);
+    CREATE TABLE IF NOT EXISTS payments (
+        id INTEGER PRIMARY KEY, order_id INTEGER NOT NULL REFERENCES orders (id),
         method TEXT NOT NULL, amount_cents INTEGER NOT NULL, paid_at INTEGER NOT NULL,
         employee_id INTEGER, employee_name TEXT);
-    CREATE TABLE IF NOT EXISTS voids
-    (
-        id
-        INTEGER
-        PRIMARY
-        KEY,
-        order_id
-        INTEGER
-        NOT
-        NULL,
-        name
-        TEXT
-        NOT
-        NULL,
-        price_cents
-        INTEGER
-        NOT
-        NULL,
-        qty
-        INTEGER
-        NOT
-        NULL,
-        employee_id
-        INTEGER,
-        employee_name
-        TEXT,
-        at
-        INTEGER
-        NOT
-        NULL
-    );
-    CREATE TABLE IF NOT EXISTS settings
-    (
-        key
-        TEXT
-        PRIMARY
-        KEY,
-        value
-        TEXT
-        NOT
-        NULL
-    );
+    CREATE TABLE IF NOT EXISTS voids (
+        id INTEGER PRIMARY KEY, order_id INTEGER NOT NULL, name TEXT NOT NULL, price_cents INTEGER NOT NULL,
+        qty INTEGER NOT NULL, employee_id INTEGER, employee_name TEXT, at INTEGER NOT NULL);
+    CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 `
 
 // Settings change rarely and are read on every print and every app start: cached, cleared by saveSettings().
@@ -266,40 +113,63 @@ function seed(): void {
     })
 }
 
-const SCHEMA_VERSION = 4
+const SCHEMA_VERSION = 5
 
-/** Safe to run on every start and on existing data: only adds what is missing, never changes or removes rows. */
-function migrate(): void {
-    const v = db.pragma('user_version', {simple: true}) as number
-    if (v < 2) {
-        // History/reports/payment lookups were doing a full scan of `payments` for every order (see audit).
+/**
+ * Brings an older database up to date. Safe to run on every start and on existing data: it only adds what is
+ * missing and never removes rows. Every step checks whether it already happened, and the whole upgrade, including
+ * the new version number, is ONE transaction: a crash half-way leaves the database exactly as it was before.
+ */
+export function migrate(): void {
+    const has = (t: string, c: string): boolean =>
+        (db.prepare(`PRAGMA table_info(${t})`).all() as { name: string }[]).some((r) => r.name === c)
+    const addCol = (t: string, c: string, def: string): boolean => {
+        if (has(t, c)) return false
+        db.exec(`ALTER TABLE ${t} ADD COLUMN ${c} ${def}`)
+        return true
+    }
+    db.transaction(() => {
+        const v = db.pragma('user_version', {simple: true}) as number
+        if (v >= SCHEMA_VERSION) return
+        // v2: history/reports/payment lookups were doing a full scan of `payments` for every order.
         db.exec('CREATE INDEX IF NOT EXISTS idx_payments_order ON payments(order_id)')
-    }
-    if (v < 3) {
-        // Buy price (per product, and copied onto every sold line so old profit never changes) and when a line was added.
-        const has = (t: string, c: string): boolean => (db.prepare(`PRAGMA table_info(${t})`).all() as {
-            name: string
-        }[]).some((r) => r.name === c)
-        db.transaction(() => {
-            if (!has('products', 'cost_cents')) db.exec('ALTER TABLE products ADD COLUMN cost_cents INTEGER NOT NULL DEFAULT 0')
-            if (!has('order_items', 'cost_cents')) db.exec('ALTER TABLE order_items ADD COLUMN cost_cents INTEGER NOT NULL DEFAULT 0')
-            if (!has('order_items', 'added_at')) db.exec('ALTER TABLE order_items ADD COLUMN added_at INTEGER NOT NULL DEFAULT 0')
-        })()
-    }
-    if (v < 4) {
-        db.exec('ALTER TABLE products ADD COLUMN quantity INTEGER NOT NULL DEFAULT 10')
-        // Existing open orders predate stock reservation. Reserve their quantities once on upgrade.
-        db.exec(`UPDATE products
-                 SET quantity = quantity - COALESCE((SELECT SUM(i.qty)
-                                                     FROM order_items i
-                                                              JOIN orders o ON o.id = i.order_id
-                                                     WHERE i.product_id = products.id AND o.status = 'OPEN'), 0)`)
-    }
-    if (v < SCHEMA_VERSION) db.pragma(`user_version = ${SCHEMA_VERSION}`)
+        // v3: buy price (per product, and copied onto every sold line so old profit never changes) and when a line was added.
+        addCol('products', 'cost_cents', 'INTEGER NOT NULL DEFAULT 0')
+        addCol('order_items', 'cost_cents', 'INTEGER NOT NULL DEFAULT 0')
+        addCol('order_items', 'added_at', 'INTEGER NOT NULL DEFAULT 0')
+        // v4: stock counter. Open orders that predate it reserve their quantities once.
+        if (addCol('products', 'quantity', 'INTEGER NOT NULL DEFAULT 0')) {
+            db.exec(`UPDATE products
+                     SET quantity = quantity - COALESCE((SELECT SUM(i.qty)
+                                                         FROM order_items i
+                                                                  JOIN orders o ON o.id = i.order_id
+                                                         WHERE i.product_id = products.id AND o.status = 'OPEN'), 0)`)
+        }
+        // v5: stock is only enforced for products that have "track stock" switched on (off by default, so an
+        // un-maintained counter can never block a sale).
+        addCol('products', 'track_stock', 'INTEGER NOT NULL DEFAULT 0')
+        // v5: when units were last added to a line and how many of them, so only those can be removed without a void.
+        if (addCol('order_items', 'last_added_at', 'INTEGER NOT NULL DEFAULT 0')) {
+            db.exec('UPDATE order_items SET last_added_at = added_at')
+        }
+        if (addCol('order_items', 'fresh_qty', 'INTEGER NOT NULL DEFAULT 0')) {
+            db.exec('UPDATE order_items SET fresh_qty = qty')
+        }
+        db.exec(`
+            CREATE INDEX IF NOT EXISTS idx_voids_at ON voids(at);
+            CREATE TABLE IF NOT EXISTS audit_log (
+                id INTEGER PRIMARY KEY, at INTEGER NOT NULL, employee_id INTEGER, employee_name TEXT,
+                action TEXT NOT NULL, detail TEXT NOT NULL DEFAULT '', cents INTEGER NOT NULL DEFAULT 0);
+            CREATE INDEX IF NOT EXISTS idx_audit_at ON audit_log(at);
+            CREATE TABLE IF NOT EXISTS login_fails (
+                employee_id INTEGER PRIMARY KEY, n INTEGER NOT NULL, until INTEGER NOT NULL);
+        `)
+        db.pragma(`user_version = ${SCHEMA_VERSION}`)
+    })()
 }
 
-export function openDb(): void {
-    db = new Database(dbPath())
+export function openDb(file = dbPath()): void {
+    db = new Database(file)
     db.pragma('journal_mode = WAL')
     db.pragma('synchronous = FULL')          // a tap that was acknowledged survives a power cut (reliability over benchmark speed)
     db.pragma('foreign_keys = ON')
@@ -344,6 +214,7 @@ export async function makeBackup(dest?: string): Promise<string> {
     mkdirSync(backupDir(), {recursive: true})
     if (dest) {
         await db.backup(dest)
+        pruneSafetyCopies()
         return dest
     }
     const d = new Date()
@@ -352,6 +223,16 @@ export async function makeBackup(dest?: string): Promise<string> {
     const old = readdirSync(backupDir()).filter((f) => /^cafe-\d{4}-\d{2}-\d{2}\.db$/.test(f)).sort().slice(0, -30)
     for (const f of old) rmSync(join(backupDir(), f), {force: true})
     return file
+}
+
+/** Safety copies made before a restore or a reset: keep the newest 10 of each kind. */
+function pruneSafetyCopies(): void {
+    for (const kind of ['before-restore', 'before-reset']) {
+        const re = new RegExp(`^${kind}-\\d+\\.db$`)
+        const old = readdirSync(backupDir()).filter((f) => re.test(f))
+            .sort((a, b) => Number(a.replace(/\D/g, '')) - Number(b.replace(/\D/g, ''))).slice(0, -10)
+        for (const f of old) rmSync(join(backupDir(), f), {force: true})
+    }
 }
 
 export function scheduleBackups(): void {

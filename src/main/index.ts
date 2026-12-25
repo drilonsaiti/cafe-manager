@@ -1,8 +1,11 @@
 import {app, BrowserWindow, dialog, ipcMain, Menu, session} from 'electron'
 import {join} from 'node:path'
+import {pathToFileURL} from 'node:url'
 import {backupDir, idleMaintenance, openDb, scheduleBackups, shutdownDb} from './db'
+import {shutdownPrinting} from './print'
+import {shutdownReports} from './reportsClient'
 import {api} from './api'
-import {authorize, isAppUrl, setSession, validSender} from './security'
+import {authorize, isAppUrl, setAppUrl, setSession, validSender} from './security'
 
 let win: BrowserWindow | null = null
 
@@ -36,11 +39,15 @@ function createWindow(): void {
     win.webContents.on('will-navigate', (e, url) => {
         if (!isAppUrl(url)) e.preventDefault()
     })
+    win.webContents.on('will-attach-webview', (e) => e.preventDefault())
     // A reload always lands on the login screen, so it must also end the session.
     win.webContents.on('did-finish-load', () => setSession(null))
 
-    if (process.env['ELECTRON_RENDERER_URL']) win.loadURL(process.env['ELECTRON_RENDERER_URL'])
-    else win.loadFile(join(__dirname, '../renderer/index.html'))
+    const devUrl = process.env['ELECTRON_RENDERER_URL']
+    const page = join(__dirname, '../renderer/index.html')
+    setAppUrl(devUrl && !app.isPackaged ? devUrl : pathToFileURL(page).href)
+    if (devUrl && !app.isPackaged) win.loadURL(devUrl)
+    else win.loadFile(page)
 }
 
 function registerIpc(): void {
@@ -64,6 +71,7 @@ if (!app.requestSingleInstanceLock()) {
     })
     app.whenReady().then(() => {
         session.defaultSession.setPermissionRequestHandler((_wc, _perm, cb) => cb(false))
+        session.defaultSession.setPermissionCheckHandler(() => false)
         if (app.isPackaged) Menu.setApplicationMenu(null) // no View > Reload / DevTools in production
 
         registerIpc()
@@ -85,5 +93,9 @@ if (!app.requestSingleInstanceLock()) {
         scheduleBackups()
     })
     app.on('window-all-closed', () => app.quit())
-    app.on('will-quit', shutdownDb)
+    app.on('will-quit', () => {
+        shutdownPrinting()
+        void shutdownReports()
+        shutdownDb()
+    })
 }

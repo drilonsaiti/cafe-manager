@@ -1,12 +1,13 @@
 import {lazy, Suspense, useCallback, useEffect, useMemo, useState} from 'react'
-import {api} from './api'
+import {api, SESSION_ENDED} from './api'
 import type {Ctx} from './ctx'
 import {AppCtx, useApp} from './ctx'
+import {SetPin} from './screens/SetPin'
 import {IconSwitch} from './icons'
 import {errorText, LangCtx, normalizeLang, setLang, translate, useT} from './i18n'
 import {initials, money} from './util'
 import {patchTable, setTables} from './tablesStore'
-import type {Employee, LoginResult, Settings, TableRef, TableRow, User} from '../../shared/types'
+import type {Employee, LoginResult, SelfChange, Settings, TableRef, TableRow, User} from '../../shared/types'
 import Login from './screens/Login'
 import Tables from './screens/Tables'
 import OrderScreen from './screens/Order'
@@ -46,6 +47,8 @@ export default function App() {
     const [darkMode, setDarkMode] = useState(() => localStorage.getItem('cafe-manager-theme') === 'dark')
     const [employees, setEmployees] = useState<Employee[]>([])
     const [note, setNote] = useState<{ m: string; kind: string } | null>(null)
+    const [mustSetPin, setMustSetPin] = useState(false)
+    const [loginNote, setLoginNote] = useState('')
 
     const boot = useCallback(async () => {
         const b = await api.getBootData() // settings + employees: one round trip
@@ -71,9 +74,65 @@ export default function App() {
         setTimeout(() => setNote((n) => (n && n.m === text ? null : n)), kind === 'err' ? 5000 : 2200)
     }, [])
 
+    /** Back to the login screen. `why` is shown there (e.g. after an idle admin was logged out). */
+    const endSession = useCallback(async (why = '') => {
+        try {
+            await api.logout()
+        } catch { /* already logged out */
+        }
+        try {
+            await boot() // employees or settings may have been edited during the shift
+        } catch { /* keep the old list */
+        }
+        setMustSetPin(false)
+        setTable(null)
+        setScreen('tables')
+        setLoginNote(why)
+        setUser(null)
+    }, [boot])
+
+    /** The logged-in employee edited their own record (name, admin flag, active). */
+    const onSelfChanged = useCallback((c: SelfChange) => {
+        if (!c) return
+        if (!c.user) {
+            void endSession()
+            return
+        }
+        setUser(c.user)
+        if (!c.user.isAdmin) setScreen('tables')
+    }, [endSession])
+
+    // The core ended the session (idle admin): go back to the login screen with a note.
+    useEffect(() => {
+        const h = (): void => {
+            if (user) void endSession(translate(lang, 'sessionEnded'))
+        }
+        window.addEventListener(SESSION_ENDED, h)
+        return () => window.removeEventListener(SESSION_ENDED, h)
+    }, [user, endSession, lang])
+
+    // An admin left logged in on a shared till is logged out after the idle time set in Settings.
+    useEffect(() => {
+        const limit = (Number(settings?.adminIdleMin) || 0) * 60_000
+        if (!user?.isAdmin || !limit) return
+        let last = Date.now()
+        const touch = (): void => {
+            last = Date.now()
+        }
+        const evs = ['pointerdown', 'keydown', 'wheel'] as const
+        evs.forEach((e) => window.addEventListener(e, touch, {passive: true}))
+        const id = window.setInterval(() => {
+            if (Date.now() - last > limit) void endSession(translate(lang, 'sessionEnded'))
+        }, 15_000)
+        return () => {
+            evs.forEach((e) => window.removeEventListener(e, touch))
+            clearInterval(id)
+        }
+    }, [user, settings?.adminIdleMin, endSession, lang])
+
     const ctx = useMemo<Ctx | null>(
-        () => (user && settings ? {user, settings, toast, reloadSettings, reloadTables} : null),
-        [user, settings, toast, reloadSettings, reloadTables]
+        () => (user && settings ? {user, settings, toast, reloadSettings, reloadTables, onSelfChanged} : null),
+        [user, settings, toast, reloadSettings, reloadTables, onSelfChanged]
     )
 
     const split = settings?.layout === 'split'
@@ -133,7 +192,9 @@ export default function App() {
     if (!user || !ctx) {
         return (
             <LangCtx.Provider value={lang}>
-                <Login cafe={settings.cafeName} emps={employees} onLogin={(r: LoginResult) => {
+                <Login cafe={settings.cafeName} emps={employees} note={loginNote} onLogin={(r: LoginResult) => {
+                    setLoginNote('')
+                    setMustSetPin(r.mustSetPin)
                     setUser(r.user);
                     setTables(r.tables);
                     setScreen('tables')
@@ -142,10 +203,19 @@ export default function App() {
         )
     }
 
-    const logout = async (): Promise<void> => {
-        await api.logout()
-        await boot() // employees or settings may have been edited during the shift
-        setUser(null)
+    const logout = (): void => {
+        void endSession()
+    }
+
+    if (mustSetPin) {
+        return (
+            <LangCtx.Provider value={lang}>
+                <AppCtx.Provider value={ctx}>
+                    <SetPin onDone={() => setMustSetPin(false)} onCancel={logout}/>
+                    {note && <div className={'toast ' + note.kind} role="status" aria-live="polite">{note.m}</div>}
+                </AppCtx.Provider>
+            </LangCtx.Provider>
+        )
     }
     const tabs: [Screen, string, boolean][] = [
         ['tables', t('tables'), true], ['history', t('orders'), true], ['reports', t('reports'), !!user.isAdmin], ['admin', t('settings'), !!user.isAdmin]
@@ -198,7 +268,7 @@ export default function App() {
                             {screen === 'admin' && user.isAdmin ? <Admin/> : null}
                         </Suspense>
                     </main>
-                    {note && <div className={'toast ' + note.kind} role="status">{note.m}</div>}
+                    {note && <div className={'toast ' + note.kind} role="status" aria-live="polite">{note.m}</div>}
                 </div>
             </AppCtx.Provider>
         </LangCtx.Provider>

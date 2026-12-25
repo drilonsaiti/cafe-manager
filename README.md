@@ -17,21 +17,29 @@ To try it without building: `npm run dev`.
 
 ## Daily use
 
-1. Pick your name (enter your PIN if you have one).
+1. Pick your name (enter your PIN if you have one). An admin without a PIN is asked to choose one first.
 2. Tap a table (green = free, red = occupied, with a running timer and total).
 3. Tap products. Every tap adds one; tapping again increases the quantity. The order is saved on every tap.
 4. SAVE goes back to the tables. SAVE & PRINT prints the order first.
 5. Customer wants to pay: REQUEST PAYMENT, choose CASH or CARD, PAY (or PAY & PRINT). The table turns green.
+   - **Cash**: type or tap the amount received (Exact, €5, €10, ...) and the change is shown.
+   - **Split bill**: choose which items this guest pays; the rest stays open on the table.
 
 - **Move table** (top of the order): moves the order to a free table. If you pick an occupied table, the two orders are
   merged.
-- **Void**: removing an item that was already printed asks for confirmation and is recorded under the employee (shown in
-  Reports). Items not yet printed are removed silently.
+- **Void**: units added in the last 2 minutes can be taken off silently (a mistaken tap). Removing anything older asks
+  for confirmation and is recorded under the employee (shown in Reports).
+- **Delete order** (under "More" on the order): items already served are recorded as voids under the employee who
+  deletes the order, stock goes back, and the order is kept as cancelled. Only admins can delete paid orders (Orders
+  screen); every such deletion is recorded and shown in Reports.
+- **Stock** (optional, per product in Settings -> Menu -> "Track stock"): the quantity left is shown on the product
+  button and selling stops at 0. Products without stock tracking can always be sold.
 - **Most used**: the 10 best sellers of the last 30 days; filled with menu items until there is enough history.
 - **Switch employee** (top right) logs out; the next person picks their name and PIN.
 
 Admins also see Reports and Settings. Staff see Tables and Orders only, and only today's orders. Revenue per employee
-counts the person who took the payment.
+counts the person who took the payment. An admin who leaves the till alone is logged out after 5 minutes (Settings ->
+General; 0 turns it off).
 
 ## Printing (Settings -> Café & printing)
 
@@ -49,13 +57,15 @@ counts the person who took the payment.
 - Database: `%APPDATA%\Cafe Manager\cafe.db`
 - Automatic backups every ~3 hours: `%APPDATA%\Cafe Manager\backups\` (last 30 days)
 - Settings -> Backup database / Restore database for manual copies (a USB stick is a good idea).
+- A full safety copy is saved in the backups folder before every Restore and before "Delete business data"
+  (`before-restore-*.db`, `before-reset-*.db`, newest 10 of each kept).
 - Updating the app never touches the database.
 
 ## Notes
 
 - Prices are stored in cents; paid orders keep the product names and prices from the time of sale.
-- Demo data (tables 1-10, a small menu, "Demo Employee" with admin rights) is created on first launch. Add your own
-  employee with a PIN, then deactivate the demo one.
+- Demo data (tables 1-10, a small menu, "Demo Employee" with admin rights) is created on first launch. On the first
+  login the demo admin must choose a PIN. Add your own employees, then deactivate the demo one.
 - PINs are a convenience lock to tell employees apart, not strong security.
 
 ## Security
@@ -63,17 +73,25 @@ counts the person who took the payment.
 - **Who is logged in is decided by the app core, not the screen.** Staff cannot reach admin functions (settings, menu,
   employees, reports, backup/restore) even if the UI is tampered with. Orders, voids and payments are always recorded
   under the logged-in employee. Reloading the window logs everyone out.
-- **PINs** are stored salted and hashed (scrypt). After 5 wrong tries an employee is locked out for 30 seconds, doubling
-  on repeated failures. A PIN still only tells employees apart: anyone with Windows access to the PC can read the
-  database file. Use a Windows account password and BitLocker if the PC is not under your control.
+- **PINs** are stored salted and hashed (scrypt, computed off the main thread). Every admin must have a PIN (4-8 digits).
+  After 5 wrong tries an employee is locked out for 30 seconds, doubling on repeated failures; the lockout is kept in
+  the database, so restarting the app does not reset it. A PIN still only tells employees apart: anyone with Windows
+  access to the PC can read the database file. Use a Windows account password and BitLocker if the PC is not under
+  your control.
+- **Idle admin sessions end by themselves** (enforced by the app core, default 5 minutes).
+- **Nothing disappears without a trace**: deleting an open order records its served items as voids; deleting a paid
+  order or clearing business data is written to an audit log (deleted paid orders appear in Reports).
 - **Hardened window**: sandboxed, no Node access from the screen, no navigation, no pop-ups, no DevTools or reload menu
   in the installed app, only the app's own window can talk to the core.
-- **Inputs are validated** in the core: ids, prices, text length, printer address (IP, `\\localhost\Share` or COM port
-  only), currency, print mode.
+- **Inputs are validated** in the core: ids, prices, text length, control characters, printer address (IP/host and
+  port, a printer share on this PC only, or a COM port), currency, print mode. A share on another computer is refused
+  because Windows would send it the user's login hash.
 - **CSV export** neutralises names that start with `=`, `+`, `-` or `@` so Excel never runs them as formulas.
 - **Restore** only accepts an intact file that has exactly this app's tables, with no triggers or views, and saves a
   safety copy first.
-- Dependencies are current and `npm audit` reports 0 known vulnerabilities (Electron 44, better-sqlite3 13).
+- Dependencies: Electron 44.13 (includes the fix for GHSA-jr5w-w6x2-84p9), better-sqlite3 13. Run plain `npm audit`
+  (not `--omit=dev`: Electron is a dev dependency but it is what ships). The remaining advisories are inside
+  electron-builder's own build tooling (glob, minimatch, semver, tar) on the build PC, with no fixed release yet.
 - Build-time hardening: Electron "fuses" disable `ELECTRON_RUN_AS_NODE`, `NODE_OPTIONS` and inspector flags, and only
   load code from the packaged app.
 
@@ -89,6 +107,20 @@ counts the person who took the payment.
   show `1h 24m` and refresh every 20 seconds.
 - **Orders list** shows the newest 300 orders of the chosen period with the real total; Export CSV in Reports always
   contains everything.
+- **Reports and CSV export run in a background thread** on their own read-only connection, so a year-long report never
+  freezes the order screen.
+- **Printing** reuses one hidden print window (queued), instead of creating a window per receipt.
+- CSV amounts use a decimal comma (`2,50`), matching the `;` separator, so Excel reads them as numbers.
 - The menu is cached on the screen and only re-sent when it was edited. Adding a product and "+" on an order line appear
   immediately and are confirmed by the database a moment later; paying is never optimistic and always waits for pending
   changes.
+
+## Development
+
+    npm install
+    npm run dev        # run the app
+    npm test           # core tests (orders, voids, stock, payments, login, migrations, CSV, restore)
+    npm run typecheck
+    npm run dist       # checks + Windows installer
+
+GitHub Actions (`.github/workflows/ci.yml`) runs typecheck, tests and the build on Windows for every push and pull request.

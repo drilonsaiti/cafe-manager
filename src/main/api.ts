@@ -1,6 +1,7 @@
 import type {MessageBoxOptions, OpenDialogOptions, SaveDialogOptions} from 'electron'
 import {app, BrowserWindow, dialog} from 'electron'
-import {closeSync, copyFileSync, openSync, rmSync, writeSync} from 'node:fs'
+import {copyFileSync, rmSync} from 'node:fs'
+import {hostname} from 'node:os'
 import {join} from 'node:path'
 import Database from 'better-sqlite3'
 import {
@@ -13,13 +14,31 @@ import {
     invalidateSettings,
     makeBackup,
     one,
-    prepared,
+    openDb,
     run,
     tx
 } from './db'
 import type {PreviewData} from './print'
 import {orderRows, printRows, receiptWidth, sampleOrder, testRows} from './print'
-import {adminUser, checkLock, clearFails, hashPin, int, me, recordFail, setSession, text, verifyPin} from './security'
+import {historySql} from './reports'
+import {runCsv, runReport, shutdownReports} from './reportsClient'
+import {
+    adminUser,
+    checkLock,
+    clearFails,
+    clearMustSetPin,
+    hashPin,
+    int,
+    me,
+    PIN_RE,
+    recordFail,
+    sessionUser,
+    setSession,
+    stripControl,
+    text,
+    updateSessionUser,
+    verifyPin
+} from './security'
 import type {
     AdminProduct,
     BootData,
@@ -33,13 +52,16 @@ import type {
     OrderItem,
     Product,
     Report,
+    SelfChange,
     SettingKey,
     Settings,
+    SplitResult,
+    StockList,
     TableRow,
     User,
     Workspace
 } from '../shared/types'
-import {VOID_GRACE_MS} from '../shared/types'
+import {freshUnits, VOID_GRACE_MS} from '../shared/types'
 
 const now = (): number => Date.now()
 const win = (): BrowserWindow | undefined => BrowserWindow.getAllWindows()[0]
@@ -57,7 +79,7 @@ const msgDlg = (o: MessageBoxOptions) => {
 }
 
 const PRODUCT_COLS = 'id, category_id AS categoryId, name, price_cents AS priceCents, active'
-const ADMIN_PRODUCT_COLS = `${PRODUCT_COLS}, cost_cents AS costCents, quantity`
+const ADMIN_PRODUCT_COLS = `${PRODUCT_COLS}, cost_cents AS costCents, quantity, track_stock AS trackStock`
 const ORDER_COLS = `o.id, o.table_id AS tableId, o.table_name AS tableName, o.employee_id AS employeeId,
   o.employee_name AS employeeName, o.status, o.opened_at AS openedAt, o.closed_at AS closedAt, o.total_cents AS totalCents`
 
@@ -70,9 +92,14 @@ type ItemRow = {
     cost_cents: number;
     qty: number;
     added_at: number
+    last_added_at: number
+    fresh_qty: number
 }
-/** A line that has been on the order for a while counts as served: taking it away is recorded as a void. */
-const settled = (it: { added_at: number }): boolean => now() - it.added_at > VOID_GRACE_MS
+/** Units of a line added in the last VOID_GRACE_MS. Only these can be taken off without recording a void. */
+const fresh = (it: ItemRow): number => freshUnits({qty: it.qty, lastAddedAt: it.last_added_at, freshQty: it.fresh_qty}, now())
+/** SQL that adds `?` units to a line and keeps its "recently added" counter (params: units, now, units, now, id). */
+const ADD_UNITS = `UPDATE order_items SET qty=qty+?,
+    fresh_qty=CASE WHEN ?-last_added_at<=${VOID_GRACE_MS} THEN fresh_qty+? ELSE ? END, last_added_at=? WHERE id=?`
 type OrderHead = Omit<Order, 'items' | 'payment'> & {
     pMethod: 'CASH' | 'CARD' | null;
     pAt: number | null;
@@ -130,6 +157,17 @@ function topProducts(): Product[] {
     return products
 }
 
+/** Quantity left for every active product that tracks stock. */
+const stockList = (): StockList =>
+    (all<{ id: number; quantity: number }>('SELECT id, quantity FROM products WHERE track_stock=1 AND active=1'))
+        .map((r) => [r.id, r.quantity])
+
+const audit = (action: string, detail: string, cents = 0): void => {
+    const u = sessionUser()
+    run('INSERT INTO audit_log(at, employee_id, employee_name, action, detail, cents) VALUES (?,?,?,?,?,?)',
+        now(), u?.id ?? null, u?.name ?? null, action, detail, cents)
+}
+
 const listTables = (): TableRow[] =>
     all<TableRow>(`SELECT t.id,
                           t.name,
@@ -155,7 +193,9 @@ function loadOrder(id: number): Order | null {
          WHERE o.id = ?`, id)
     if (!h) return null
     const items = all<OrderItem>(
-        'SELECT id, product_id AS productId, name, price_cents AS priceCents, qty, added_at AS addedAt FROM order_items WHERE order_id=? ORDER BY id', id)
+        `SELECT id, product_id AS productId, name, price_cents AS priceCents, qty, added_at AS addedAt,
+                last_added_at AS lastAddedAt, fresh_qty AS freshQty
+         FROM order_items WHERE order_id=? ORDER BY id`, id)
     const {pMethod, pAt, pBy, ...o} = h
     return {...o, items, payment: pMethod && pAt !== null ? {method: pMethod, paidAt: pAt, employeeName: pBy} : null}
 }
@@ -187,10 +227,16 @@ function settle(orderId: number): Order | null {
     return null
 }
 
-function dropItem(it: ItemRow, employeeId: number): Order | null {
+/** Takes a whole line off. Units added in the last minutes go silently; everything else is recorded as a void. */
+function dropLine(it: ItemRow, employeeId: number): void {
     if (it.product_id !== null) run('UPDATE products SET quantity=quantity+? WHERE id=?', it.qty, it.product_id)
-    if (settled(it)) logVoid(it.order_id, it, it.qty, employeeId)
+    const served = it.qty - fresh(it)
+    if (served > 0) logVoid(it.order_id, it, served, employeeId)
     run('DELETE FROM order_items WHERE id=?', it.id)
+}
+
+function dropItem(it: ItemRow, employeeId: number): Order | null {
+    dropLine(it, employeeId)
     return settle(it.order_id)
 }
 
@@ -205,6 +251,8 @@ const getItem = (id: number): ItemRow => {
                 i.cost_cents,
                 i.qty,
                 i.added_at,
+                i.last_added_at,
+                i.fresh_qty,
                 o.status
          FROM order_items i
                   JOIN orders o ON o.id = i.order_id
@@ -214,23 +262,6 @@ const getItem = (id: number): ItemRow => {
     return it
 }
 
-const start = (d: number): string => {
-    const x = new Date(d)
-    const p = (n: number): string => String(n).padStart(2, '0')
-    return `${p(x.getDate())}/${p(x.getMonth() + 1)}/${x.getFullYear()};${p(x.getHours())}:${p(x.getMinutes())}`
-}
-
-const HISTORY_COLS = `o.id, o.table_name AS tableName, o.employee_name AS employeeName, p.employee_name AS paidBy,
-  o.opened_at AS openedAt, o.closed_at AS closedAt, o.total_cents AS totalCents, p.method`
-const PROFIT_COL = `o.total_cents - (SELECT COALESCE(SUM(i.qty*i.cost_cents),0) FROM order_items i WHERE i.order_id=o.id)`
-const historySql = (admin: boolean): string =>
-    `SELECT ${HISTORY_COLS}, ${admin ? PROFIT_COL : 'NULL'} AS profitCents
-     FROM orders o
-              JOIN payments p ON p.order_id = o.id
-     WHERE o.status = 'PAID'
-       AND o.closed_at >= ?
-       AND o.closed_at < ?
-     ORDER BY o.closed_at DESC LIMIT ?`
 const HISTORY_PAGE = 300 // rows sent to the screen; the full period is still available through CSV export
 
 function queryOrders(from: number, to: number, admin: boolean, limit = HISTORY_PAGE): HistoryRow[] {
@@ -238,60 +269,7 @@ function queryOrders(from: number, to: number, admin: boolean, limit = HISTORY_P
 }
 
 const countOrders = (from: number, to: number): number =>
-    one<{
-        n: number
-    }>("SELECT COUNT(*) n FROM orders WHERE status='PAID' AND closed_at>=? AND closed_at<?", from, to)!.n
-
-/** Aggregate statements inside one read transaction, so every number describes the same moment. */
-function report(from: number, to: number): Report {
-    return tx(() => {
-        const W = "o.status='PAID' AND o.closed_at>=? AND o.closed_at<?"
-        const pay = all<{ name: string; method: string; n: number; c: number }>(
-            `SELECT COALESCE(p.employee_name, '-') name, p.method, COUNT(*) n, SUM(p.amount_cents) c
-             FROM orders o
-                      JOIN payments p ON p.order_id = o.id
-             WHERE ${W}
-             GROUP BY 1, 2`, from, to)
-        const sold = all<{ name: string; qty: number; cents: number; cost: number; nocost: number }>(
-            `SELECT i.name,
-                    SUM(i.qty)                                            qty,
-                    SUM(i.qty * i.price_cents)                            cents,
-                    SUM(i.qty * i.cost_cents)                             cost,
-                    SUM(CASE WHEN i.cost_cents = 0 THEN i.qty ELSE 0 END) nocost
-             FROM order_items i
-                      JOIN orders o ON o.id = i.order_id
-             WHERE ${W}
-             GROUP BY i.name
-             ORDER BY qty DESC, i.name`, from, to)
-        const dur = one<{ d: number }>(`SELECT COALESCE(AVG(o.closed_at - o.opened_at), 0) d
-                                        FROM orders o
-                                        WHERE ${W}`, from, to)!.d
-        const v = one<{ n: number; c: number }>(
-            'SELECT COALESCE(SUM(qty),0) n, COALESCE(SUM(qty*price_cents),0) c FROM voids WHERE at>=? AND at<?', from, to)!
-        // The SQL already grouped everything; these loops only combine a handful of rows.
-        let orders = 0, revenue = 0, cash = 0, card = 0
-        const byEmp = new Map<string, { orders: number; cents: number }>()
-        for (const r of pay) {
-            orders += r.n;
-            revenue += r.c
-            if (r.method === 'CASH') cash += r.c; else card += r.c
-            const e = byEmp.get(r.name) ?? {orders: 0, cents: 0}
-            e.orders += r.n;
-            e.cents += r.c;
-            byEmp.set(r.name, e)
-        }
-        const cost = sold.reduce((a, r) => a + r.cost, 0)
-        return {
-            orders, revenue, cost, profit: revenue - cost, cash, card,
-            itemsSold: sold.reduce((a, r) => a + r.qty, 0), avg: orders ? Math.round(revenue / orders) : 0,
-            avgDurationMs: Math.round(dur), uncosted: sold.reduce((a, r) => a + r.nocost, 0),
-            top: sold.map((r) => ({name: r.name, qty: r.qty, cents: r.cents, profit: r.cents - r.cost})),
-            employees: [...byEmp].map(([name, e]) => ({name, ...e})).sort((a, b) => b.cents - a.cents),
-            voids: {count: v.n, cents: v.c},
-            inventory: all<{ name: string; quantity: number }>('SELECT name, quantity FROM products ORDER BY sort, name')
-        }
-    })
-}
+    one<{ n: number }>("SELECT COUNT(*) n FROM orders WHERE status='PAID' AND closed_at>=? AND closed_at<?", from, to)!.n
 
 /** Staff may only look at today's orders; admins at any period. */
 function visibleOrder(id: number): Order | null {
@@ -305,14 +283,20 @@ const startOfToday = (): number => {
     return new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime()
 }
 
-const PRINTER_TARGET = [
-    /^\\\\[\w.-]+\\[\w .-]+$/,        // \\host\Share  (a shared printer, nothing deeper)
-    /^COM\d{1,3}$/i,                      // serial
-    /^[\w.-]+(:\d{1,5})?$/               // host or host:port
-]
+/** A Windows printer share must be on THIS PC: a share on another computer would make Windows send it the
+ *  user's login hash. Network printers are reached by IP/host and port instead. */
+const SHARE = /^\\\\([\w.-]+)\\[\w .-]+$/
+const localShareHost = (h: string): boolean =>
+    ['localhost', '127.0.0.1', hostname().toLowerCase()].includes(h.toLowerCase())
+const validPrinterTarget = (v: string): boolean => {
+    const share = SHARE.exec(v)
+    if (share) return localShareHost(share[1])
+    if (v.startsWith('\\')) return false
+    return /^COM\d{1,3}$/i.test(v) || /^[\w.-]+(:\d{1,5})?$/.test(v)
+}
 
 function cleanSetting(k: SettingKey, raw: unknown): string {
-    const v = typeof raw === 'string' ? raw.trim() : ''
+    const v = typeof raw === 'string' ? stripControl(raw).trim() : ''
     if (v.length > 200) throw new Error('Text is too long')
     switch (k) {
         case 'cafeName':
@@ -338,23 +322,20 @@ function cleanSetting(k: SettingKey, raw: unknown): string {
         case 'paperChars':
             return v === '32' ? '32' : '48'
         case 'escposTarget':
-            if (v && !PRINTER_TARGET.some((re) => re.test(v))) throw new Error('Printer address looks wrong. Use an IP address, \\\\localhost\\ShareName or COM3.')
+            if (v && !validPrinterTarget(v)) throw new Error('Printer address looks wrong. Use an IP address, \\\\localhost\\ShareName or COM3.')
             return v
+        case 'adminIdleMin':
+            if (!/^\d{1,3}$/.test(v) || Number(v) > 240) throw new Error('Auto logout must be 0 to 240 minutes')
+            return String(Number(v))
         default:
             return v
     }
 }
 
-const csvCell = (v: string | number): string => {
-    let s = String(v)
-    if (/^[=+\-@\t\r]/.test(s)) s = "'" + s // stop Excel from running names as formulas
-    return `"${s.replace(/"/g, '""')}"`
-}
-
 export const api = {
     // ---------- session ----------
     /** Logs in and returns everything the first screen needs, in one round trip. */
-    login(id: number, pin: string): LoginResult {
+    async login(id: number, pin: string): Promise<LoginResult> {
         int(id, 'employee')
         const given = typeof pin === 'string' ? pin : ''
         checkLock(id)
@@ -362,20 +343,30 @@ export const api = {
             'SELECT id, name, pin_hash, is_admin, active FROM employees WHERE id=?', id)
         if (!e || !e.active) throw new Error('Employee not found')
         if (e.pin_hash) {
-            const v = verifyPin(e.pin_hash, given)
+            const v = await verifyPin(e.pin_hash, given)
             if (!v.ok) {
-                recordFail(id);
+                recordFail(id)
                 throw new Error('Wrong PIN')
             }
-            if (v.legacy) run('UPDATE employees SET pin_hash=? WHERE id=?', hashPin(given), id)
+            if (v.legacy) run('UPDATE employees SET pin_hash=? WHERE id=?', await hashPin(given), id)
         }
         clearFails(id)
         const user: User = {id: e.id, name: e.name, isAdmin: e.is_admin}
-        setSession(user)
-        return {user, tables: listTables()}
+        // An admin without a PIN would let anyone at the till into Settings: they must choose one first.
+        const mustSetPin = !!e.is_admin && !e.pin_hash
+        setSession(user, mustSetPin)
+        return {user, tables: listTables(), mustSetPin}
     },
     logout(): void {
         setSession(null)
+    },
+
+    /** The logged-in employee chooses their own PIN (required for admins before anything else). */
+    async setOwnPin(pin: string): Promise<void> {
+        const u = me()
+        if (typeof pin !== 'string' || !PIN_RE.test(pin)) throw new Error('PIN must be 4 to 8 digits')
+        run('UPDATE employees SET pin_hash=? WHERE id=?', await hashPin(pin), u.id)
+        clearMustSetPin()
     },
 
     /** Everything the login screen needs, in one call. */
@@ -391,19 +382,37 @@ export const api = {
                               ORDER BY name`)
     },
 
-    /** pin: undefined = keep current, null = remove PIN, string = set new PIN */
-    saveEmployee(e: { id?: number; name: string; pin?: string | null; isAdmin: boolean; active: boolean }): void {
+    /**
+     * pin: undefined = keep current, null = remove PIN, string = set new PIN.
+     * Every active admin must have a PIN. When the logged-in employee edits their own record the session follows.
+     */
+    async saveEmployee(e: { id?: number; name: string; pin?: string | null; isAdmin: boolean; active: boolean }): Promise<SelfChange> {
         const name = text(e.name, 'Name')
-        if (typeof e.pin === 'string' && e.pin && !/^\d{3,8}$/.test(e.pin)) throw new Error('PIN must be 3 to 8 digits')
-        tx(() => {
+        if (typeof e.pin === 'string' && e.pin && !PIN_RE.test(e.pin)) throw new Error('PIN must be 4 to 8 digits')
+        const hash = typeof e.pin === 'string' && e.pin ? await hashPin(e.pin) : null
+        const id = tx(() => {
             let id = e.id === undefined ? undefined : int(e.id, 'employee')
-            if (id) run('UPDATE employees SET name=?, is_admin=?, active=? WHERE id=?', name, +!!e.isAdmin, +!!e.active, id)
-            else id = Number(run('INSERT INTO employees(name, is_admin, active) VALUES (?,?,?)', name, +!!e.isAdmin, +!!e.active).lastInsertRowid)
+            if (id) {
+                if (!run('UPDATE employees SET name=?, is_admin=?, active=? WHERE id=?', name, +!!e.isAdmin, +!!e.active, id).changes)
+                    throw new Error('Employee not found')
+            } else id = Number(run('INSERT INTO employees(name, is_admin, active) VALUES (?,?,?)', name, +!!e.isAdmin, +!!e.active).lastInsertRowid)
             if (e.pin === null) run('UPDATE employees SET pin_hash=NULL WHERE id=?', id)
-            else if (e.pin) run('UPDATE employees SET pin_hash=? WHERE id=?', hashPin(e.pin), id)
+            else if (hash) run('UPDATE employees SET pin_hash=? WHERE id=?', hash, id)
+            if (one('SELECT 1 FROM employees WHERE id=? AND is_admin=1 AND active=1 AND pin_hash IS NULL', id))
+                throw new Error('An admin needs a PIN')
             if (one<{ n: number }>('SELECT COUNT(*) n FROM employees WHERE is_admin=1 AND active=1')!.n < 1)
                 throw new Error('Keep at least one active admin')
+            return id
         })
+        const self = sessionUser()
+        if (!self || self.id !== id) return undefined
+        if (!e.active) {
+            setSession(null)
+            return {user: null}
+        }
+        const user: User = {id, name, isAdmin: +!!e.isAdmin}
+        updateSessionUser(user)
+        return {user}
     },
 
     // ---------- tables ----------
@@ -416,15 +425,14 @@ export const api = {
     },
 
     moveTable(id: number, dir: -1 | 1): void {
-        int(id, 'table');
+        int(id, 'table')
         int(dir, 'direction', -1, 1)
         tx(() => {
             const rows = all<{ id: number }>('SELECT id FROM cafe_tables WHERE active=1 ORDER BY sort, id')
             const i = rows.findIndex((r) => r.id === id)
             const j = i + dir
             if (i < 0 || j < 0 || j >= rows.length) return
-                ;
-            [rows[i], rows[j]] = [rows[j], rows[i]]
+            ;[rows[i], rows[j]] = [rows[j], rows[i]]
             rows.forEach((r, k) => run('UPDATE cafe_tables SET sort=? WHERE id=?', k, r.id))
         })
     },
@@ -435,24 +443,35 @@ export const api = {
         run('UPDATE cafe_tables SET active=0 WHERE id=?', id)
     },
 
+    /**
+     * Open order (any employee): every unit that was already served is recorded as a void under the employee who
+     * deletes it, stock goes back, and the order is kept as CANCELLED so its voids stay visible. Only an order with
+     * nothing served and no voids disappears completely.
+     * Paid/cancelled order (admin only): removed, but the deletion is written to the audit log (shown in Reports)
+     * and its voids are kept.
+     */
     deleteOrder(id: number): void {
         const user = me()
         int(id, 'order')
-        const order = one<{ status: string }>('SELECT status FROM orders WHERE id=?', id)
-        if (!order) throw new Error('Order not found')
-        if (order.status !== 'OPEN' && !user.isAdmin) throw new Error('Only an admin can delete a closed order')
         tx(() => {
+            const order = one<{ status: string; table_name: string; total_cents: number }>(
+                'SELECT status, table_name, total_cents FROM orders WHERE id=?', id)
+            if (!order) throw new Error('Order not found')
             if (order.status === 'OPEN') {
-                run(`UPDATE products SET quantity=quantity+(SELECT COALESCE(SUM(i.qty),0)
-                     FROM order_items i WHERE i.order_id=? AND i.product_id=products.id) WHERE id IN
-                     (SELECT product_id FROM order_items WHERE order_id=? AND product_id IS NOT NULL)`, id, id)
+                for (const it of all<ItemRow>('SELECT * FROM order_items WHERE order_id=?', id)) dropLine(it, user.id)
+                touch(id)
+                if (one('SELECT 1 FROM voids WHERE order_id=? LIMIT 1', id)) run("UPDATE orders SET status='CANCELLED', closed_at=? WHERE id=?", now(), id)
+                else run('DELETE FROM orders WHERE id=?', id)
+                return
             }
+            if (!user.isAdmin) throw new Error('Only an admin can delete a closed order')
+            audit(order.status === 'PAID' ? 'paid-order-deleted' : 'order-deleted',
+                `#${id} ${order.table_name}`, order.status === 'PAID' ? order.total_cents : 0)
             run('DELETE FROM payments WHERE order_id=?', id)
-            run('DELETE FROM voids WHERE order_id=?', id)
             run('DELETE FROM order_items WHERE order_id=?', id)
             run('DELETE FROM orders WHERE id=?', id)
         })
-        bumpMenu()
+        topCache = null
     },
 
     // ---------- menu ----------
@@ -481,16 +500,18 @@ export const api = {
         priceCents: number;
         costCents: number;
         quantity?: number;
+        trackStock?: boolean;
         active: boolean
     }): void {
         const name = text(p.name, 'Product name', 60)
         const cents = int(p.priceCents, 'sell price (enter something like 1.50)', 0, 10_000_000)
         const cost = int(p.costCents, 'buy price (enter something like 0.60)', 0, 10_000_000)
-        const quantity = p.quantity === undefined ? 10 : int(p.quantity, 'quantity', -1_000_000_000, 1_000_000_000)
+        const quantity = p.quantity === undefined ? 0 : int(p.quantity, 'quantity', -1_000_000, 1_000_000)
+        const track = +!!p.trackStock
         const cat = int(p.categoryId, 'category')
         if (!one('SELECT 1 FROM categories WHERE id=?', cat)) throw new Error('Category not found')
-        if (p.id !== undefined) run('UPDATE products SET category_id=?, name=?, price_cents=?, cost_cents=?, quantity=?, active=? WHERE id=?', cat, name, cents, cost, quantity, +!!p.active, int(p.id, 'product'))
-        else run('INSERT INTO products(category_id, name, price_cents, cost_cents, quantity, active, sort) VALUES (?,?,?,?,?,?,(SELECT COALESCE(MAX(sort),0)+1 FROM products))', cat, name, cents, cost, quantity, +!!p.active)
+        if (p.id !== undefined) run('UPDATE products SET category_id=?, name=?, price_cents=?, cost_cents=?, quantity=?, track_stock=?, active=? WHERE id=?', cat, name, cents, cost, quantity, track, +!!p.active, int(p.id, 'product'))
+        else run('INSERT INTO products(category_id, name, price_cents, cost_cents, quantity, track_stock, active, sort) VALUES (?,?,?,?,?,?,?,(SELECT COALESCE(MAX(sort),0)+1 FROM products))', cat, name, cents, cost, quantity, track, +!!p.active)
         bumpMenu()
     },
 
@@ -518,15 +539,21 @@ export const api = {
         return r ? loadOrder(r.id) : null
     },
 
+    /** Quantity left of every product that tracks stock (small: only those products). */
+    getStock: (): StockList => stockList(),
+
     /**
      * Everything the order screen needs in ONE call. The menu is only included when the caller's copy is out of date
-     * (knownMenuVersion), so opening a table normally transfers the order and the 10 most used items only.
+     * (knownMenuVersion), so opening a table normally transfers the order, the 10 most used items and the stock list.
      */
     getTableWorkspace(tableId: number, knownMenuVersion = -1): Workspace {
         int(tableId, 'table')
         const m = activeMenu()
         const r = one<{ id: number }>("SELECT id FROM orders WHERE table_id=? AND status='OPEN'", tableId)
-        return {order: r ? loadOrder(r.id) : null, top: topProducts(), menu: m.version === knownMenuVersion ? null : m}
+        return {
+            order: r ? loadOrder(r.id) : null, top: topProducts(),
+            menu: m.version === knownMenuVersion ? null : m, stock: stockList()
+        }
     },
 
     getOrder(id: number): Order | null {
@@ -540,7 +567,7 @@ export const api = {
     /** Adds one unit. Creates the order (table becomes occupied) on the first product. */
     addItem(tableId: number, productId: number): Order | null {
         const user = me()
-        int(tableId, 'table');
+        int(tableId, 'table')
         int(productId, 'product')
         return tx(() => {
             let orderId = one<{ id: number }>("SELECT id FROM orders WHERE table_id=? AND status='OPEN'", tableId)?.id
@@ -551,6 +578,7 @@ export const api = {
                 price_cents: number;
                 cost_cents: number;
                 quantity: number;
+                track_stock: number;
                 item_id: number | null
             }>(
                 `SELECT p.id,
@@ -558,16 +586,18 @@ export const api = {
                         p.price_cents,
                         p.cost_cents,
                         p.quantity,
+                        p.track_stock,
                         (SELECT i.id
                          FROM order_items i
                          WHERE i.order_id = ?
                            AND i.product_id = p.id
-                           AND i.price_cents = p.price_cents) AS item_id
+                           AND i.price_cents = p.price_cents
+                         ORDER BY i.id DESC LIMIT 1) AS item_id
                  FROM products p
                  WHERE p.id = ?
                    AND p.active = 1`, orderId ?? 0, productId)
             if (!p) throw new Error('Product not available')
-            if (p.quantity <= 0) throw new Error('Product out of stock')
+            if (p.track_stock && p.quantity <= 0) throw new Error('Product out of stock')
             run('UPDATE products SET quantity=quantity-1 WHERE id=?', p.id)
             if (!orderId) {
                 const t = one<{ name: string }>('SELECT name FROM cafe_tables WHERE id=? AND active=1', tableId)
@@ -575,26 +605,44 @@ export const api = {
                 orderId = Number(run('INSERT INTO orders(table_id, table_name, employee_id, employee_name, opened_at) VALUES (?,?,?,?,?)',
                     tableId, t.name, user.id, user.name, now()).lastInsertRowid)
             }
-            if (p.item_id) run('UPDATE order_items SET qty=qty+1 WHERE id=?', p.item_id)
-            else run('INSERT INTO order_items(order_id, product_id, name, price_cents, cost_cents, qty, added_at) VALUES (?,?,?,?,?,1,?)', orderId, p.id, p.name, p.price_cents, p.cost_cents, now())
+            const t = now()
+            if (p.item_id) run(ADD_UNITS, 1, t, 1, 1, t, p.item_id)
+            else run(`INSERT INTO order_items(order_id, product_id, name, price_cents, cost_cents, qty, added_at, last_added_at, fresh_qty)
+                      VALUES (?,?,?,?,?,1,?,?,1)`, orderId, p.id, p.name, p.price_cents, p.cost_cents, t, t)
             touch(orderId)
             return loadOrder(orderId)
         })
     },
 
-    /** Changes quantity by +1 or -1. Reducing below what was already printed is recorded as a void. */
+    /**
+     * Changes quantity by +1 or -1. +1 respects stock like adding the product. -1 takes back a unit added in the
+     * last minutes silently; otherwise it is recorded as a void.
+     */
     changeQty(itemId: number, delta: 1 | -1): Order | null {
         const employeeId = me().id
-        int(itemId, 'item');
+        int(itemId, 'item')
         int(delta, 'amount', -1, 1)
         if ((delta as number) === 0) throw new Error('Invalid amount')
         return tx(() => {
             const it = getItem(itemId)
             const nq = it.qty + delta
             if (nq <= 0) return dropItem(it, employeeId)
-            if (it.product_id !== null) run('UPDATE products SET quantity=quantity-? WHERE id=?', delta, it.product_id)
-            if (delta < 0 && settled(it)) logVoid(it.order_id, it, 1, employeeId)
-            run('UPDATE order_items SET qty=? WHERE id=?', nq, itemId)
+            if (delta > 0) {
+                if (it.product_id !== null) {
+                    const p = one<{ quantity: number; track_stock: number }>('SELECT quantity, track_stock FROM products WHERE id=?', it.product_id)
+                    if (p?.track_stock && p.quantity <= 0) throw new Error('Product out of stock')
+                    run('UPDATE products SET quantity=quantity-1 WHERE id=?', it.product_id)
+                }
+                const t = now()
+                run(ADD_UNITS, 1, t, 1, 1, t, itemId)
+            } else {
+                if (it.product_id !== null) run('UPDATE products SET quantity=quantity+1 WHERE id=?', it.product_id)
+                if (fresh(it) > 0) run('UPDATE order_items SET qty=qty-1, fresh_qty=fresh_qty-1 WHERE id=?', itemId)
+                else {
+                    logVoid(it.order_id, it, 1, employeeId)
+                    run('UPDATE order_items SET qty=qty-1, fresh_qty=0 WHERE id=?', itemId)
+                }
+            }
             touch(it.order_id)
             return loadOrder(it.order_id)
         })
@@ -608,7 +656,8 @@ export const api = {
 
     /** Moves the order to another table. If that table already has an open order, both are merged. */
     moveOrder(orderId: number, toTableId: number): MoveResult {
-        int(orderId, 'order');
+        me()
+        int(orderId, 'order')
         int(toTableId, 'table')
         return tx(() => {
             assertOpen(orderId)
@@ -625,11 +674,13 @@ export const api = {
                 return {tableId: to.id, tableName: to.name, merged: false}
             }
             for (const it of all<ItemRow>('SELECT * FROM order_items WHERE order_id=?', orderId)) {
-                const same = one<{
-                    id: number
-                }>('SELECT id FROM order_items WHERE order_id=? AND product_id IS ? AND price_cents=?', other.id, it.product_id, it.price_cents)
+                const same = one<ItemRow>('SELECT * FROM order_items WHERE order_id=? AND product_id IS ? AND price_cents=?',
+                    other.id, it.product_id, it.price_cents)
                 if (same) {
-                    run('UPDATE order_items SET qty=qty+? WHERE id=?', it.qty, same.id)
+                    // keep the "recently added" units of both lines, so neither becomes a void by merging
+                    const f = fresh(it) + fresh(same)
+                    run('UPDATE order_items SET qty=qty+?, fresh_qty=?, last_added_at=? WHERE id=?',
+                        it.qty, f, Math.max(it.last_added_at, same.last_added_at), same.id)
                     run('DELETE FROM order_items WHERE id=?', it.id)
                 } else run('UPDATE order_items SET order_id=? WHERE id=?', other.id, it.id)
             }
@@ -646,8 +697,7 @@ export const api = {
     payOrder(orderId: number, method: 'CASH' | 'CARD'): Order {
         const user = me()
         int(orderId, 'order')
-        if (method !== 'CASH' && method !== 'CARD') throw new Error('Choose cash or card')
-        if (method === 'CARD' && getSettings().cardEnabled !== '1') throw new Error('Card payments are turned off')
+        checkMethod(method)
         const paid = tx(() => {
             const t = now()
             const r = one<{ c: number }>(
@@ -659,21 +709,71 @@ export const api = {
                    AND status = 'OPEN'
                    AND EXISTS (SELECT 1 FROM order_items WHERE order_id = ?) RETURNING total_cents AS c`, t, orderId, orderId, orderId)
             if (!r) {
-                assertOpen(orderId);
+                assertOpen(orderId)
                 throw new Error('The order is empty')
             }
             run('INSERT INTO payments(order_id, method, amount_cents, paid_at, employee_id, employee_name) VALUES (?,?,?,?,?,?)',
                 orderId, method, r.c, t, user.id, user.name)
             return loadOrder(orderId)!
         })
-        topCache = null // a payment changes the "most used" ranking...
-        setImmediate(() => {
-            try {
-                topProducts()
-            } catch { /* database closing */
-            }
-        }) // ...rebuilt right after this reply is sent, not during the next table open
+        refreshTop()
         return paid
+    },
+
+    /**
+     * Split bill: pays only the chosen units. They move to a new order that is paid at once (same table, same opening
+     * time); the rest stays open on the table. Choosing everything is the same as payOrder.
+     */
+    payItems(orderId: number, method: 'CASH' | 'CARD', lines: [number, number][]): SplitResult {
+        const user = me()
+        int(orderId, 'order')
+        checkMethod(method)
+        if (!Array.isArray(lines) || lines.length === 0 || lines.length > 500) throw new Error('Choose what to pay')
+        const want = new Map<number, number>()
+        for (const l of lines) {
+            if (!Array.isArray(l)) throw new Error('Choose what to pay')
+            const q = int(l[1], 'amount', 0, 100_000)
+            if (q > 0) want.set(int(l[0], 'item'), (want.get(l[0]) ?? 0) + q)
+        }
+        if (want.size === 0) throw new Error('Choose what to pay')
+        const result = tx((): SplitResult => {
+            assertOpen(orderId)
+            const items = all<ItemRow>('SELECT * FROM order_items WHERE order_id=?', orderId)
+            for (const [id, q] of want) {
+                const it = items.find((i) => i.id === id)
+                if (!it || q > it.qty) throw new Error('Item not found')
+            }
+            const total = items.reduce((a, i) => a + i.qty, 0)
+            const chosen = [...want.values()].reduce((a, q) => a + q, 0)
+            if (chosen === total) {
+                const paid = api.payOrder(orderId, method)
+                return {paid, rest: paid}
+            }
+            const o = one<{ table_id: number; table_name: string; employee_id: number | null; employee_name: string | null; opened_at: number }>(
+                'SELECT table_id, table_name, employee_id, employee_name, opened_at FROM orders WHERE id=?', orderId)!
+            const t = now()
+            // inserted as PAID right away, so it never clashes with the table's one open order
+            const newId = Number(run(`INSERT INTO orders(table_id, table_name, employee_id, employee_name, status, opened_at, closed_at)
+                                      VALUES (?,?,?,?, 'PAID', ?, ?)`,
+                o.table_id, o.table_name, o.employee_id, o.employee_name, o.opened_at, t).lastInsertRowid)
+            for (const [id, q] of want) {
+                const it = items.find((i) => i.id === id)!
+                if (q === it.qty) run('UPDATE order_items SET order_id=? WHERE id=?', newId, id)
+                else {
+                    run('UPDATE order_items SET qty=qty-?, fresh_qty=MIN(fresh_qty, qty-?) WHERE id=?', q, q, id)
+                    run(`INSERT INTO order_items(order_id, product_id, name, price_cents, cost_cents, qty, added_at, last_added_at, fresh_qty)
+                         VALUES (?,?,?,?,?,?,?,?,0)`, newId, it.product_id, it.name, it.price_cents, it.cost_cents, q, it.added_at, it.last_added_at)
+                }
+            }
+            touch(newId)
+            touch(orderId)
+            const c = one<{ c: number }>('SELECT total_cents c FROM orders WHERE id=?', newId)!.c
+            run('INSERT INTO payments(order_id, method, amount_cents, paid_at, employee_id, employee_name) VALUES (?,?,?,?,?,?)',
+                newId, method, c, t, user.id, user.name)
+            return {paid: loadOrder(newId)!, rest: loadOrder(orderId)!}
+        })
+        refreshTop()
+        return result
     },
 
     // ---------- printing ----------
@@ -720,15 +820,18 @@ export const api = {
     // ---------- history & reports ----------
     /** Newest 300 paid orders of the period plus the real total. Staff only see today. */
     listOrders(from: number, to: number): HistoryPage {
-        int(from, 'date', 0, 9e15);
+        int(from, 'date', 0, 9e15)
         int(to, 'date', 0, 9e15)
         const admin = !!me().isAdmin
         const f = admin ? from : Math.max(from, startOfToday())
         return {rows: queryOrders(f, to, admin), total: countOrders(f, to)}
     },
-    resetBusinessData(confirmation: string): void {
+
+    /** Deletes all orders, payments and voids. A full backup is saved first, and the reset goes into the audit log. */
+    async resetBusinessData(confirmation: string): Promise<void> {
         adminUser()
         if (confirmation !== 'DELETE ALL DATA') throw new Error('Type DELETE ALL DATA to confirm')
+        await makeBackup(join(backupDir(), `before-reset-${Date.now()}.db`))
         tx(() => {
             // Open orders reserve stock; return those units before clearing the orders.
             run(`UPDATE products SET quantity=quantity+(SELECT COALESCE(SUM(i.qty),0)
@@ -740,16 +843,19 @@ export const api = {
             run('DELETE FROM voids')
             run('DELETE FROM order_items')
             run('DELETE FROM orders')
+            audit('business-data-reset', 'All orders, payments and voids deleted (backup saved first)')
         })
         bumpMenu()
     },
-    report(from: number, to: number): Report {
-        return report(int(from, 'date', 0, 9e15), int(to, 'date', 0, 9e15))
+
+    /** Runs in the reports worker thread: a long period never blocks the order screen. */
+    report(from: number, to: number): Promise<Report> {
+        return runReport(int(from, 'date', 0, 9e15), int(to, 'date', 0, 9e15))
     },
 
-    /** Streams every order of the period to the file in batches: times, time at table, buy cost and profit included. */
+    /** Every paid order of the period, written by the reports worker thread: times, time at table, cost and profit. */
     async exportCsv(from: number, to: number): Promise<string | null> {
-        int(from, 'date', 0, 9e15);
+        int(from, 'date', 0, 9e15)
         int(to, 'date', 0, 9e15)
         const r = await saveDlg({
             title: 'Export CSV',
@@ -757,27 +863,7 @@ export const api = {
             filters: [{name: 'CSV', extensions: ['csv']}]
         })
         if (r.canceled || !r.filePath) return null
-        const fd = openSync(r.filePath, 'w')
-        const hm = (ms: number): string => start(ms).split(';')[1]
-        try {
-            writeSync(fd, '\ufeff' + ['Order', 'Date', 'Opened', 'Paid', 'Minutes at table', 'Table', 'Opened by', 'Paid by', 'Method', 'Total', 'Cost', 'Profit'].join(';') + '\r\n')
-            let batch: string[] = []
-            for (const o of prepared(historySql(true).replace('DESC', 'ASC')).iterate(from, to, -1) as Iterable<HistoryRow>) {
-                const profit = o.profitCents ?? 0
-                batch.push([
-                    o.id, start(o.closedAt).split(';')[0], hm(o.openedAt), hm(o.closedAt), Math.round((o.closedAt - o.openedAt) / 60000),
-                    o.tableName, o.employeeName ?? '', o.paidBy ?? '', o.method,
-                    (o.totalCents / 100).toFixed(2), ((o.totalCents - profit) / 100).toFixed(2), (profit / 100).toFixed(2)
-                ].map(csvCell).join(';'))
-                if (batch.length >= 1000) {
-                    writeSync(fd, batch.join('\r\n') + '\r\n');
-                    batch = []
-                }
-            }
-            if (batch.length) writeSync(fd, batch.join('\r\n') + '\r\n')
-        } finally {
-            closeSync(fd)
-        }
+        await runCsv(from, to, r.filePath)
         return r.filePath
     },
 
@@ -813,21 +899,7 @@ export const api = {
         })
         if (r.canceled || !r.filePaths[0]) return false
         const file = r.filePaths[0]
-        try {
-            // Only accept a file that looks exactly like our own database: intact, expected tables, no triggers or views.
-            const t = new Database(file, {readonly: true, fileMustExist: true})
-            const ok = t.pragma('integrity_check', {simple: true}) === 'ok'
-            const tables = t.prepare("SELECT COUNT(*) c FROM sqlite_master WHERE type='table' AND name IN ('employees','cafe_tables','categories','products','orders','order_items','payments','voids','settings')").get() as {
-                c: number
-            }
-            const extras = t.prepare("SELECT COUNT(*) c FROM sqlite_master WHERE type IN ('trigger','view')").get() as {
-                c: number
-            }
-            t.close()
-            if (!ok || tables.c !== 9 || extras.c !== 0) throw new Error('invalid')
-        } catch {
-            throw new Error('This file is not a valid Café Manager backup')
-        }
+        checkBackupFile(file)
         const c = await msgDlg({
             type: 'warning',
             buttons: ['Cancel', 'Replace all data'],
@@ -838,12 +910,52 @@ export const api = {
         })
         if (c.response !== 1) return false
         await makeBackup(join(backupDir(), `before-restore-${Date.now()}.db`))
+        await shutdownReports()
         closeDb()
-        copyFileSync(file, dbPath())
+        try {
+            copyFileSync(file, dbPath())
+        } catch (e) {
+            // e.g. the file is locked by antivirus: the current data is untouched, so simply keep working with it
+            openDb()
+            throw new Error('The backup could not be copied. Nothing was changed. (' + (e as Error).message + ')')
+        }
         rmSync(dbPath() + '-wal', {force: true})
         rmSync(dbPath() + '-shm', {force: true})
         app.relaunch()
         app.exit(0)
         return true
     }
+}
+
+/** Only accept a file that looks exactly like our own database: intact, expected tables, no triggers or views. */
+export function checkBackupFile(file: string): void {
+    try {
+        const t = new Database(file, {readonly: true, fileMustExist: true})
+        try {
+            const ok = t.pragma('integrity_check', {simple: true}) === 'ok'
+            const tables = t.prepare("SELECT COUNT(*) c FROM sqlite_master WHERE type='table' AND name IN ('employees','cafe_tables','categories','products','orders','order_items','payments','voids','settings')").get() as { c: number }
+            const extras = t.prepare("SELECT COUNT(*) c FROM sqlite_master WHERE type IN ('trigger','view')").get() as { c: number }
+            if (!ok || tables.c !== 9 || extras.c !== 0) throw new Error('invalid')
+        } finally {
+            t.close()
+        }
+    } catch {
+        throw new Error('This file is not a valid Café Manager backup')
+    }
+}
+
+function checkMethod(method: unknown): asserts method is 'CASH' | 'CARD' {
+    if (method !== 'CASH' && method !== 'CARD') throw new Error('Choose cash or card')
+    if (method === 'CARD' && getSettings().cardEnabled !== '1') throw new Error('Card payments are turned off')
+}
+
+/** A payment changes the "most used" ranking: rebuilt right after the reply is sent, not during the next table open. */
+function refreshTop(): void {
+    topCache = null
+    setImmediate(() => {
+        try {
+            topProducts()
+        } catch { /* database closing */
+        }
+    })
 }

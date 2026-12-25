@@ -5,7 +5,7 @@ import {IconTrash} from '../icons'
 import {LANGS, useT} from '../i18n'
 import {Confirm, Modal, ReceiptPreview} from '../ui'
 import {msg, toCents} from '../util'
-import type {AdminProduct, Category, Employee, Settings, TableRow} from '../../../shared/types'
+import type {AdminProduct, Category, Employee, SelfChange, Settings, TableRow} from '../../../shared/types'
 import type {PreviewData} from '../../../main/print'
 
 type Tab = 'tables' | 'menu' | 'employees' | 'settings'
@@ -106,7 +106,8 @@ function MenuAdmin() {
     const [productSearch, setProductSearch] = useState('')
     const [pb, setPb] = useState('')
     const [pp, setPp] = useState('')
-    const [pq, setPq] = useState('10')
+    const [pq, setPq] = useState('0')
+    const [pt, setPt] = useState(false)
     const [delCat, setDelCat] = useState<Category | null>(null)
     const [delProd, setDelProd] = useState<AdminProduct | null>(null)
     const load = async (): Promise<void> => {
@@ -125,7 +126,14 @@ function MenuAdmin() {
             <div className="card">
                 <h3>{t('categories')}</h3>
                 {cats.map((c) => (
-                    <div key={c.id} className={'rowline' + (sel === c.id ? ' sel' : '')} onClick={() => setSel(c.id)}>
+                    <div key={c.id} className={'rowline' + (sel === c.id ? ' sel' : '')} onClick={() => setSel(c.id)}
+                         tabIndex={0} role="button" aria-pressed={sel === c.id} aria-label={c.name}
+                         onKeyDown={(e) => {
+                             if ((e.key === 'Enter' || e.key === ' ') && e.target === e.currentTarget) {
+                                 e.preventDefault()
+                                 setSel(c.id)
+                             }
+                         }}>
                         <input defaultValue={c.name} className={c.active ? '' : 'off'}
                                onBlur={(e) => {
                                    const v = e.target.value.trim();
@@ -159,11 +167,11 @@ function MenuAdmin() {
                 <input className="product-search" type="search" placeholder={t('searchProducts')} aria-label={t('searchProducts')} value={productSearch} onChange={(e) => setProductSearch(e.target.value)}/>
                 <div className="rowline headrow">
                     <span className="grow"/><span className="price">{t('buyPrice')}</span><span
-                    className="price">{t('sellPrice')}</span><span className="price">{t('quantity')}</span><span className="catcol">{t('categoryCol')}</span><span
+                    className="price">{t('sellPrice')}</span><span className="price">{t('quantity')}</span><span className="oncol" title={t('trackStockHint')}>{t('trackStock')}</span><span className="catcol">{t('categoryCol')}</span><span
                     className="oncol">{t('onCol')}</span><span className="iconcol"/>
                 </div>
                 {prods.filter((p) => p.categoryId === sel && p.name.toLocaleLowerCase().includes(productSearch.trim().toLocaleLowerCase())).map((p) => (
-                    <ProductRow key={p.id + ':' + p.name + p.priceCents + p.costCents} p={p} cats={cats} act={act}
+                    <ProductRow key={p.id + ':' + p.name + p.priceCents + p.costCents + ':' + p.quantity + p.trackStock} p={p} cats={cats} act={act}
                                 onDelete={setDelProd}/>
                 ))}
                 {sel !== null && (
@@ -171,25 +179,31 @@ function MenuAdmin() {
                         <input placeholder={t('newProduct')} value={pn} onChange={(e) => setPn(e.target.value)}/>
                         <input className="price" placeholder="0.60" value={pb} onChange={(e) => setPb(e.target.value)}/>
                         <input className="price" placeholder="1.50" value={pp} onChange={(e) => setPp(e.target.value)}/>
-                        <input className="price" aria-label={t('quantity')} type="number" value={pq} onChange={(e) => setPq(e.target.value)}/>
+                        <input className="price" aria-label={t('quantity')} type="number" step="1" value={pq} disabled={!pt}
+                               onChange={(e) => setPq(e.target.value)}/>
+                        <label className="check oncol" title={t('trackStockHint')}><input type="checkbox" aria-label={t('trackStock')}
+                                                                                          checked={pt} onChange={(e) => setPt(e.target.checked)}/></label>
                         <button className="btn sm primary" onClick={async () => {
                             if (await act(() => api.saveProduct({
                                 categoryId: sel,
                                 name: pn,
                                 priceCents: toCents(pp),
                                 costCents: centsOrZero(pb),
-                                quantity: Number(pq),
+                                quantity: Math.trunc(Number(pq) || 0),
+                                trackStock: pt,
                                 active: true
                             }))) {
                                 setPn('');
                                 setPb('');
                                 setPp('');
-                                setPq('10')
+                                setPq('0')
+                                setPt(false)
                             }
                         }}>{t('add')}</button>
                     </div>
                 )}
                 <p className="mute">{t('menuHint')}</p>
+                <p className="mute">{t('trackStockHint')}</p>
             </div>
             {delCat && <Confirm title={t('deleteCategoryTitle', {name: delCat.name})}
                                 text={t('deleteCategoryText', {n: prods.filter((p) => p.categoryId === delCat.id).length})}
@@ -221,18 +235,20 @@ function ProductRow({p, cats, act, onDelete}: {
     const [cost, setCost] = useState((p.costCents / 100).toFixed(2))
     const [price, setPrice] = useState((p.priceCents / 100).toFixed(2))
     const [quantity, setQuantity] = useState(String(p.quantity))
-    const save = (over: { categoryId?: number; active?: boolean } = {}): void => {
+    const save = (over: { categoryId?: number; active?: boolean; trackStock?: boolean } = {}): void => {
         act(() => api.saveProduct({
             id: p.id,
             categoryId: over.categoryId ?? p.categoryId,
             name,
             priceCents: toCents(price),
             costCents: centsOrZero(cost),
-            quantity: Number(quantity),
+            quantity: quantity.trim() === '' ? p.quantity : Math.trunc(Number(quantity)),
+            trackStock: over.trackStock ?? !!p.trackStock,
             active: over.active ?? !!p.active
         }))
     }
-    const dirty = name.trim() !== p.name || toCents(price) !== p.priceCents || centsOrZero(cost) !== p.costCents || Number(quantity) !== p.quantity
+    const dirty = name.trim() !== p.name || toCents(price) !== p.priceCents || centsOrZero(cost) !== p.costCents ||
+        (quantity.trim() !== '' && Math.trunc(Number(quantity)) !== p.quantity)
     return (
         <div className="rowline">
             <input className={p.active ? '' : 'off'} value={name} onChange={(e) => setName(e.target.value)}
@@ -241,8 +257,11 @@ function ProductRow({p, cats, act, onDelete}: {
                    onBlur={() => dirty && save()}/>
             <input className="price" aria-label={t('sellPrice')} value={price}
                    onChange={(e) => setPrice(e.target.value)} onBlur={() => dirty && save()}/>
-            <input className="price" aria-label={t('quantity')} type="number" step="1" value={quantity}
+            <input className="price" aria-label={t('quantity')} type="number" step="1" value={p.trackStock ? quantity : ''}
+                   placeholder={p.trackStock ? '' : '—'} disabled={!p.trackStock}
                    onChange={(e) => setQuantity(e.target.value)} onBlur={() => dirty && save()}/>
+            <label className="check oncol" title={t('trackStockHint')}><input type="checkbox" aria-label={t('trackStock')} checked={!!p.trackStock}
+                                                                              onChange={(e) => save({trackStock: e.target.checked})}/></label>
             <select className="catcol" value={p.categoryId}
                     onChange={(e) => save({categoryId: Number(e.target.value)})}>
                 {cats.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
@@ -266,21 +285,34 @@ function EmployeesAdmin() {
     return (
         <div className="card">
             <h3>{t('tabEmployees')}</h3>
-            {emps.map((e) => <EmpRow key={e.id + ':' + e.name + e.hasPin + e.isAdmin + e.active} e={e} act={act}/>)}
-            <EmpRow key={'new' + emps.length} act={act}/>
+            {emps.map((e) => <EmpRow key={e.id + ':' + e.name + e.hasPin + e.isAdmin + e.active} e={e} act={act} reload={load}/>)}
+            <EmpRow key={'new' + emps.length} act={act} reload={load}/>
             <p className="mute">{t('employeesHint')}</p>
         </div>
     )
 }
 
-function EmpRow({e, act}: { e?: Employee; act: Act }) {
+function EmpRow({e, act, reload}: { e?: Employee; act: Act; reload: () => Promise<void> }) {
     const t = useT()
+    const {onSelfChanged, toast} = useApp()
     const [name, setName] = useState(e?.name ?? '')
     const [admin, setAdmin] = useState(!!e?.isAdmin)
     const [active, setActive] = useState(e ? !!e.active : true)
     const [pin, setPin] = useState('')
     const save = (clearPin = false): void => {
-        act(() => api.saveEmployee({id: e?.id, name, isAdmin: admin, active, pin: clearPin ? null : pin || undefined}))
+        void (async () => {
+            let change: SelfChange
+            try {
+                change = await api.saveEmployee({id: e?.id, name, isAdmin: admin, active, pin: clearPin ? null : pin || undefined})
+            } catch (x) {
+                toast(msg(x), 'err')
+                return
+            }
+            // Edited yourself: deactivated -> back to login; no longer admin -> leave Settings. Otherwise refresh the list.
+            onSelfChanged(change)
+            if (change && !change.user?.isAdmin) return
+            await act(async () => undefined)
+        })()
     }
     return (
         <div className="rowline">
@@ -307,7 +339,7 @@ function SettingsAdmin() {
     const [showReset, setShowReset] = useState(false)
     const [resetText, setResetText] = useState('')
     useEffect(() => {
-        api.listPrinters().then(setPrinters)
+        api.listPrinters().then(setPrinters).catch(() => setPrinters([]))
     }, [])
     const set = (k: keyof Settings, v: string): void => setS((x) => ({...x, [k]: v}))
     const field = (k: keyof Settings, label: string, ph = '') => (
@@ -362,6 +394,10 @@ function SettingsAdmin() {
                 <label className="check"><input type="checkbox" checked={s.keyboardShortcuts === '1'}
                                                 onChange={(e) => set('keyboardShortcuts', e.target.checked ? '1' : '0')}/>{t('keyboardShortcuts')}</label>
                 <p className="mute">{t('keyboardShortcutsHelp')}</p>
+                <label className="field">{t('adminIdle')}
+                    <input type="number" min={0} max={240} step={1} inputMode="numeric" value={s.adminIdleMin}
+                           onChange={(e) => set('adminIdleMin', e.target.value)}/>
+                </label>
                 <button className="btn primary" onClick={async () => {
                     if (await save()) toast(t('settingsSaved'))
                 }}>{t('saveSettings')}</button>
@@ -428,7 +464,7 @@ function SettingsAdmin() {
                 <button className="btn danger" onClick={() => { setResetText(''); setShowReset(true) }}>{t('resetBusinessData')}</button>
             </div>
             {preview && <ReceiptPreview rows={preview.rows} width={preview.width} onClose={() => setPreview(null)}/>}
-            {showReset && <Modal title={t('resetBusinessData')} onClose={() => setShowReset(false)}>
+            {showReset && <Modal title={t('resetBusinessData')} onClose={() => setShowReset(false)} dismissable={false}>
                 <p className="mute">{t('resetBusinessDataWarning')}</p>
                 <label className="field">{t('typeConfirmation')}<input value={resetText} onChange={(e) => setResetText(e.target.value)}/></label>
                 <button className="btn danger" disabled={resetText !== 'DELETE ALL DATA'} onClick={async () => {

@@ -77,9 +77,9 @@ export function orderRows(o: Order, s: Settings, method?: 'CASH' | 'CARD'): Row[
 export function sampleOrder(s: Settings): Order {
     const t = Date.now()
     const items = [
-        {id: 1, productId: 1, name: 'Espresso', priceCents: 100, qty: 2, addedAt: t},
-        {id: 2, productId: 2, name: 'Cappuccino', priceCents: 150, qty: 1, addedAt: t},
-        {id: 3, productId: 3, name: 'Coca-Cola', priceCents: 150, qty: 1, addedAt: t}
+        {id: 1, productId: 1, name: 'Espresso', priceCents: 100, qty: 2, addedAt: t, lastAddedAt: t, freshQty: 0},
+        {id: 2, productId: 2, name: 'Cappuccino', priceCents: 150, qty: 1, addedAt: t, lastAddedAt: t, freshQty: 0},
+        {id: 3, productId: 3, name: 'Coca-Cola', priceCents: 150, qty: 1, addedAt: t, lastAddedAt: t, freshQty: 0}
     ]
     return {
         id: 1042,
@@ -134,12 +134,28 @@ function toHtml(rows: Row[], s: Settings): string {
   </style><body>${body}</body>`
 }
 
-async function printWindows(html: string, s: Settings): Promise<void> {
+// One hidden window is created on the first print and reused: creating a window per receipt cost several hundred
+// milliseconds on every PAY & PRINT. Jobs are queued so two prints never share the window at the same time.
+let printWin: BrowserWindow | null = null
+let queue: Promise<unknown> = Promise.resolve()
+
+function getPrintWindow(): BrowserWindow {
+    if (printWin && !printWin.isDestroyed()) return printWin
     const w = new BrowserWindow({
         show: false,
         webPreferences: {javascript: false, sandbox: true, contextIsolation: true, nodeIntegration: false}
     })
     w.webContents.setWindowOpenHandler(() => ({action: 'deny'}))
+    w.webContents.on('will-navigate', (e) => e.preventDefault())
+    w.on('closed', () => {
+        if (printWin === w) printWin = null
+    })
+    printWin = w
+    return w
+}
+
+async function printNow(html: string, s: Settings): Promise<void> {
+    const w = getPrintWindow()
     try {
         await w.loadURL('data:text/html;charset=utf-8,' + encodeURIComponent(html))
         await new Promise<void>((resolve, reject) => {
@@ -148,9 +164,22 @@ async function printWindows(html: string, s: Settings): Promise<void> {
                 (ok, reason) => (ok || reason === 'cancelled' ? resolve() : reject(new Error(reason || 'Printing failed')))
             )
         })
-    } finally {
-        w.destroy()
+    } catch (e) {
+        // a broken window is replaced on the next print
+        if (!w.isDestroyed()) w.destroy()
+        throw e
     }
+}
+
+function printWindows(html: string, s: Settings): Promise<void> {
+    const job = queue.then(() => printNow(html, s))
+    queue = job.catch(() => undefined)
+    return job
+}
+
+export function shutdownPrinting(): void {
+    if (printWin && !printWin.isDestroyed()) printWin.destroy()
+    printWin = null
 }
 
 // ---------- ESC/POS thermal printer (raw bytes) ----------
@@ -200,7 +229,8 @@ const latinize = (t: string): string =>
 
 function enc(text: string): Buffer {
     const out: number[] = []
-    for (const ch of latinize(text)) {
+    // control characters in a name could act as printer commands: printed as spaces
+    for (const ch of latinize(text.replace(/[\u0000-\u001F\u007F-\u009F]/g, ' '))) {
         if (ch in CP858) {
             out.push(CP858[ch]);
             continue

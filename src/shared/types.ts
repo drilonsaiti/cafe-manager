@@ -1,6 +1,10 @@
 /** An item that was added more than this long ago counts as served: removing it is recorded as a void. */
 export const VOID_GRACE_MS = 120_000
 
+/** How many units of a line can still be taken off without a void: those added in the last VOID_GRACE_MS. */
+export const freshUnits = (it: { qty: number; lastAddedAt: number; freshQty: number }, now = Date.now()): number =>
+    now - it.lastAddedAt <= VOID_GRACE_MS ? Math.max(0, Math.min(it.freshQty, it.qty)) : 0
+
 export interface User {
     id: number;
     name: string;
@@ -34,6 +38,8 @@ export interface Product {
 export interface AdminProduct extends Product {
     costCents: number;
     quantity: number
+    /** 1 = selling is blocked at 0 and the quantity is shown on the order screen */
+    trackStock: number
 }
 
 export interface TableRow {
@@ -53,7 +59,11 @@ export interface OrderItem {
     name: string;
     priceCents: number;
     qty: number;
+    /** when the line was created */
     addedAt: number
+    /** when units were last added to the line, and how many in a row (see freshUnits) */
+    lastAddedAt: number
+    freshQty: number
 }
 
 export interface Order {
@@ -87,7 +97,7 @@ export interface HistoryRow {
 
 export type SettingKey =
     | 'cafeName' | 'address' | 'currency' | 'footer' | 'language' | 'layout' | 'cardEnabled'
-    | 'printMode' | 'printerName' | 'silentPrint' | 'escposTarget' | 'paperChars' | 'keyboardShortcuts'
+    | 'printMode' | 'printerName' | 'silentPrint' | 'escposTarget' | 'paperChars' | 'keyboardShortcuts' | 'adminIdleMin'
 export type Settings = Record<SettingKey, string>
 
 export interface Report {
@@ -104,8 +114,11 @@ export interface Report {
     uncosted: number
     top: { name: string; qty: number; cents: number; profit: number }[]
     employees: { name: string; orders: number; cents: number }[]
+    /** products with stock tracking on */
     inventory: { name: string; quantity: number }[]
     voids: { count: number; cents: number }
+    /** paid orders an admin deleted in this period (recorded in the audit log) */
+    deleted: { count: number; cents: number }
 }
 
 export interface MenuData {
@@ -114,16 +127,32 @@ export interface MenuData {
     products: Product[]
 }
 
+/** [productId, quantity left] for every active product with stock tracking on */
+export type StockList = [number, number][]
+
 export interface Workspace {
     order: Order | null;
     top: Product[];
     menu: MenuData | null
+    stock: StockList
 }
 
 export interface LoginResult {
     user: User;
     tables: TableRow[]
+    /** an admin without a PIN must choose one before anything else */
+    mustSetPin: boolean
 }
+
+export interface SplitResult {
+    /** the new, paid order holding the selected units */
+    paid: Order
+    /** what is left on the table */
+    rest: Order
+}
+
+/** saveEmployee answer: undefined = someone else was edited; otherwise the logged-in employee's new state. */
+export type SelfChange = { user: User | null } | undefined
 
 export interface HistoryPage {
     rows: HistoryRow[];
