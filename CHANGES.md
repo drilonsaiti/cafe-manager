@@ -1,3 +1,10 @@
+# Install fix
+
+- `.npmrc` with `ignore-scripts=true`: `npm install` no longer tries to compile better-sqlite3 (npm 11 does that
+  whenever a lockfile exists, which needs Visual Studio). No third-party install scripts run at all.
+- `npm run dev` first makes sure the Electron binary is downloaded (`scripts/ensure-electron.cjs`); also available
+  as `npm run electron:install`.
+
 # UI refresh
 
 - **Responsive**: the top bar never wraps (labels give way on small screens); Settings → Menu product rows use a fixed

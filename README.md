@@ -143,10 +143,13 @@ General; 0 turns it off).
 
 ## Development
 
-    npm install
-    npm run dev        # run the app
+    npm install        # never runs package install scripts (see .npmrc), so no Visual Studio is needed
+    npm run dev        # run the app (downloads the Electron binary the first time)
     npm test           # core tests (orders, voids, stock, payments, PINs and lockout, migrations, CSV, restore)
     npm run typecheck
     npm run dist       # checks + Windows installer
+
+`.npmrc` turns off package install scripts: better-sqlite3 ships ready-made binaries, but npm 11 would otherwise try
+to compile it from source whenever a lockfile exists. If Electron is ever reported missing, run `npm run electron:install`.
 
 GitHub Actions (`.github/workflows/ci.yml`) runs typecheck, tests and the build on Windows for every push and pull request.

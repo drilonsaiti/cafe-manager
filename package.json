@@ -1,16 +1,17 @@
 {
   "name": "cafe-manager",
   "version": "1.0.0",
-  "description": "Simple offline café table & order manager for Windows",
-  "author": "Café Manager",
+  "description": "Simple offline caf\u00e9 table & order manager for Windows",
+  "author": "Caf\u00e9 Manager",
   "main": "./out/main/index.js",
   "scripts": {
-    "dev": "electron-vite dev",
+    "dev": "node scripts/ensure-electron.cjs && electron-vite dev",
     "build": "electron-vite build",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "check": "tsc --noEmit && vitest run",
-    "dist": "npm run check && electron-vite build && electron-builder --win nsis"
+    "dist": "npm run check && electron-vite build && electron-builder --win nsis",
+    "electron:install": "node scripts/ensure-electron.cjs"
   },
   "dependencies": {
     "@fontsource-variable/onest": "^5.3.2",
