@@ -14,8 +14,9 @@ export function SetPin({onDone, onCancel}: { onDone: () => void; onCancel: () =>
     const [busy, setBusy] = useState(false)
     const digits = (v: string): string => v.replace(/\D/g, '').slice(0, 8)
 
+    const min = user.isAdmin ? 6 : 4
     const save = async (): Promise<void> => {
-        if (!/^\d{4,8}$/.test(pin)) return setErr(t('errPinFormat'))
+        if (pin.length < min) return setErr(t(user.isAdmin ? 'errAdminPinLen' : 'errPinFormat'))
         if (pin !== again) return setErr(t('pinMismatch'))
         setBusy(true)
         try {
@@ -36,7 +37,7 @@ export function SetPin({onDone, onCancel}: { onDone: () => void; onCancel: () =>
                 e.preventDefault()
                 void save()
             }}>
-                <p className="mute para">{t('setPinText')}</p>
+                <p className="mute para">{t(user.isAdmin ? 'setPinText' : 'setPinTextStaff')}</p>
                 <label className="field">{t('pinPlaceholder')}
                     <input type="password" inputMode="numeric" autoComplete="new-password" autoFocus value={pin}
                            onChange={(e) => setPin(digits(e.target.value))}/>

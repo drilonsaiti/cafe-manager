@@ -17,7 +17,8 @@ To try it without building: `npm run dev`.
 
 ## Daily use
 
-1. Pick your name (enter your PIN if you have one). An admin without a PIN is asked to choose one first.
+1. Pick your name (enter your PIN if you have one). An admin without a PIN (or with one shorter than 6 digits) is
+   asked to choose one first.
 2. Tap a table (green = free, red = occupied, with a running timer and total).
 3. Tap products. Every tap adds one; tapping again increases the quantity. The order is saved on every tap.
 4. SAVE goes back to the tables. SAVE & PRINT prints the order first.
@@ -59,41 +60,59 @@ General; 0 turns it off).
 - Settings -> Backup database / Restore database for manual copies (a USB stick is a good idea).
 - A full safety copy is saved in the backups folder before every Restore and before "Delete business data"
   (`before-restore-*.db`, `before-reset-*.db`, newest 10 of each kept).
+- Backups are written under a temporary name and renamed when complete, so a crash never leaves a broken copy.
+- **Restoring on another PC** (or a new Windows user): PINs are protected with a key that only the original PC's
+  Windows user can read, and that key is not part of any backup. On the new PC every employee simply chooses a new
+  PIN at their next login (recorded in the audit log). All other data comes back unchanged.
 - Updating the app never touches the database.
 
 ## Notes
 
 - Prices are stored in cents; paid orders keep the product names and prices from the time of sale.
 - Demo data (tables 1-10, a small menu, "Demo Employee" with admin rights) is created on first launch. On the first
-  login the demo admin must choose a PIN. Add your own employees, then deactivate the demo one.
-- PINs are a convenience lock to tell employees apart, not strong security.
+  login the demo admin must choose a PIN (6-8 digits). Add your own employees, then deactivate the demo one.
+- PINs tell employees apart and keep staff out of Settings; they do not protect the data file itself (see Security).
 
 ## Security
 
 - **Who is logged in is decided by the app core, not the screen.** Staff cannot reach admin functions (settings, menu,
   employees, reports, backup/restore) even if the UI is tampered with. Orders, voids and payments are always recorded
   under the logged-in employee. Reloading the window logs everyone out.
-- **PINs** are stored salted and hashed (scrypt, computed off the main thread). Every admin must have a PIN (4-8 digits).
-  After 5 wrong tries an employee is locked out for 30 seconds, doubling on repeated failures; the lockout is kept in
-  the database, so restarting the app does not reset it. A PIN still only tells employees apart: anyone with Windows
-  access to the PC can read the database file. Use a Windows account password and BitLocker if the PC is not under
-  your control.
+- **PINs**: admins 6-8 digits, staff 4-8. Stored salted and hashed (scrypt, computed off the main thread) and mixed
+  with a secret key that Windows keeps for this user (DPAPI via Electron `safeStorage`, file `pin.key`, never in a
+  backup). A copied database or backup alone therefore cannot be used to find PINs (people often reuse their bank-card
+  PIN). Older PIN hashes are upgraded automatically at the next login.
+- **Lockout**: after 5 wrong tries an employee is locked out for 30 seconds, doubling on repeated failures, kept in the
+  database (a restart does not reset it). Every attempt is counted before the PIN is checked, so guesses sent at the
+  same time cannot slip past it.
+- **PIN re-entry**: restore, full backup, "Delete business data", deleting a paid order and changing admins or PINs ask
+  for the admin's PIN again (valid for 2 minutes). Changing your own PIN needs the current one.
+- The data file itself is not encrypted: anyone with Windows access to the PC can read sales data. Use a Windows
+  account password and BitLocker if the PC is not under your control.
 - **Idle admin sessions end by themselves** (enforced by the app core, default 5 minutes).
 - **Nothing disappears without a trace**: deleting an open order records its served items as voids; deleting a paid
   order or clearing business data is written to an audit log (deleted paid orders appear in Reports).
 - **Hardened window**: sandboxed, no Node access from the screen, no navigation, no pop-ups, no DevTools or reload menu
-  in the installed app, only the app's own window can talk to the core.
+  in the installed app, a strict Content Security Policy. Only the app's own page can talk to the core, and only
+  through a fixed list of functions.
 - **Inputs are validated** in the core: ids, prices, text length, control characters, printer address (IP/host and
   port, a printer share on this PC only, or a COM port), currency, print mode. A share on another computer is refused
-  because Windows would send it the user's login hash.
+  because Windows would send it the user's login hash. Settings are checked again when they are read and right before
+  printing, so a value from an older version or a restored backup cannot get around this.
+- **SQL**: every value is passed as a parameter; no user input is ever part of an SQL statement.
+- **Deleted data is really gone**: deleted rows are overwritten (`secure_delete`), and "Delete business data" rebuilds
+  the file (`VACUUM`). Only the safety copy made just before (`before-reset-*.db`) still has it.
 - **CSV export** neutralises names that start with `=`, `+`, `-` or `@` so Excel never runs them as formulas.
 - **Restore** only accepts an intact file that has exactly this app's tables, with no triggers or views, and saves a
-  safety copy first.
-- Dependencies: Electron 44.13 (includes the fix for GHSA-jr5w-w6x2-84p9), better-sqlite3 13. Run plain `npm audit`
+  safety copy first. Table definitions in a restored file may not call functions (`trusted_schema = OFF`).
+- Dependencies: Electron 44.13 (includes the fix for GHSA-jr5w-w6x2-84p9), better-sqlite3 13.2 (SQLite 3.54). Electron
+  only supports its newest three major versions: move to 45 before 44 stops getting security fixes. Run plain `npm audit`
   (not `--omit=dev`: Electron is a dev dependency but it is what ships). The remaining advisories are inside
   electron-builder's own build tooling (glob, minimatch, semver, tar) on the build PC, with no fixed release yet.
-- Build-time hardening: Electron "fuses" disable `ELECTRON_RUN_AS_NODE`, `NODE_OPTIONS` and inspector flags, and only
-  load code from the packaged app.
+- Build-time hardening: Electron "fuses" disable `ELECTRON_RUN_AS_NODE`, `NODE_OPTIONS` and inspector flags, only load
+  code from the packaged app, and check `app.asar` against a hash embedded in the .exe at every start (a modified
+  app does not run). Signing the installer with a code-signing certificate is still recommended (SmartScreen, tamper
+  evidence); electron-builder signs it when `CSC_LINK`/`CSC_KEY_PASSWORD` are set.
 
 ## Performance notes
 
@@ -119,7 +138,7 @@ General; 0 turns it off).
 
     npm install
     npm run dev        # run the app
-    npm test           # core tests (orders, voids, stock, payments, login, migrations, CSV, restore)
+    npm test           # core tests (orders, voids, stock, payments, PINs and lockout, migrations, CSV, restore)
     npm run typecheck
     npm run dist       # checks + Windows installer
 

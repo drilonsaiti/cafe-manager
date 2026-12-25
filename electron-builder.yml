@@ -33,3 +33,5 @@ electronFuses:
   enableNodeOptionsEnvironmentVariable: false
   enableNodeCliInspectArguments: false
   onlyLoadAppFromAsar: true
+  # app.asar is checked against a hash embedded in the .exe at every start: a changed app.asar does not run
+  enableEmbeddedAsarIntegrityValidation: true

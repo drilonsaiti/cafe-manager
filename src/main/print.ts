@@ -2,6 +2,7 @@ import {BrowserWindow} from 'electron'
 import {connect} from 'node:net'
 import {writeFile} from 'node:fs/promises'
 import type {Order, Settings} from '../shared/types'
+import {validPrinterTarget} from './settings'
 
 /** One receipt/ticket is described once as rows, then rendered either as HTML (Windows printer) or ESC/POS bytes. */
 export type Row = { t: 'title' | 'center' | 'text' | 'row' | 'bold-row' | 'rule' | 'blank'; a?: string; b?: string }
@@ -296,7 +297,9 @@ function toEscPos(rows: Row[], w: number): Buffer {
 async function sendRaw(target: string, data: Buffer): Promise<void> {
     const t = target.trim()
     if (!t) throw new Error('ESC/POS printer is not set. Open Settings → Printing.')
-    if (t.startsWith('\\\\')) return writeFile(t, data) // validated in Settings: \\\\host\\share only
+    // checked again here, not only when saved: the value may come from an older version or a restored backup
+    if (!validPrinterTarget(t)) throw new Error('Printer address looks wrong. Use an IP address, \\\\localhost\\ShareName or COM3.')
+    if (t.startsWith('\\\\')) return writeFile(t, data)
     if (/^COM\d+$/i.test(t)) return writeFile('\\\\.\\' + t.toUpperCase(), data)
     const [host, port] = t.split(':')
     await new Promise<void>((resolve, reject) => {

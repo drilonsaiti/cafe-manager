@@ -17,6 +17,7 @@ const open = (file: string): Database.Database => {
         conn?.db.close()
         const db = new Database(file, {readonly: true, fileMustExist: true})
         db.pragma('busy_timeout = 3000')
+        db.pragma('trusted_schema = OFF')
         conn = {file, db}
     }
     return conn.db

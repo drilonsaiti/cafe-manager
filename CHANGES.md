@@ -1,3 +1,33 @@
+# Audit fixes (round 2)
+
+Schema version 5 -> 6, applied automatically on first start (about 0.3 s on two years of data).
+
+## Security
+- **PIN lockout race fixed.** Every PIN attempt is counted before the (async) check; 200 parallel guesses now stop
+  after 5. Same for the new PIN re-entry prompt. Covered by a test.
+- **PINs are useless without this PC.** PIN hashes are mixed with a key kept by Windows (DPAPI via `safeStorage`,
+  `pin.key`, not in backups). Old hashes upgrade at the next login. On another PC (restored backup), employees choose
+  new PINs at their next login; recorded in the audit log.
+- **Admin PINs are 6-8 digits** (staff 4-8). Admins with a shorter PIN choose a new one at their next login.
+- **PIN re-entry for dangerous actions**: restore, full backup, delete business data, delete a paid order, changing
+  admins or PINs (valid 2 minutes). Changing your own PIN needs the current one. One prompt with a keypad for the app.
+- **Settings are validated on read and before printing**, not only when saved (old values, restored backups).
+- `trusted_schema = OFF` on all connections and when checking a backup file.
+- Deleted rows are overwritten (`secure_delete = FAST`); "Delete business data" also rebuilds the file (`VACUUM`).
+- Preload and core only accept a fixed list of function names (test keeps it in sync).
+- CSP adds `object-src 'none'; base-uri 'none'; form-action 'none'`.
+- Fuse `enableEmbeddedAsarIntegrityValidation`: a modified `app.asar` does not start.
+
+## Performance
+- "Most used" is rebuilt at most every 10 minutes after payments, after the reply (was: after every payment).
+- Covering index `order_items(order_id, product_id, qty)` replaces `idx_items_order`; new index `voids(order_id)`.
+
+## Reliability
+- Backups are written as `*.partial` and renamed when complete.
+
+## Dependencies
+- better-sqlite3 13.0.3 -> 13.2.0 (SQLite 3.54.1).
+
 # Review fixes
 
 Everything from the code review, grouped like the review. Database schema goes from version 4 to 5; the upgrade runs

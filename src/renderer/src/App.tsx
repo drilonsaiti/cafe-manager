@@ -1,8 +1,9 @@
 import {lazy, Suspense, useCallback, useEffect, useMemo, useState} from 'react'
-import {api, SESSION_ENDED} from './api'
+import {api, SESSION_ENDED, setPinAsker} from './api'
 import type {Ctx} from './ctx'
 import {AppCtx, useApp} from './ctx'
 import {SetPin} from './screens/SetPin'
+import {PinPrompt} from './screens/PinPrompt'
 import {IconSwitch} from './icons'
 import {errorText, LangCtx, normalizeLang, setLang, translate, useT} from './i18n'
 import {initials, money} from './util'
@@ -129,6 +130,13 @@ export default function App() {
             clearInterval(id)
         }
     }, [user, settings?.adminIdleMin, endSession, lang])
+
+    // The core asks for the PIN again before dangerous admin actions: one prompt for the whole app.
+    const [pinAsk, setPinAsk] = useState<{ resolve: () => void; reject: (e: Error) => void } | null>(null)
+    useEffect(() => {
+        setPinAsker(() => new Promise<void>((resolve, reject) => setPinAsk({resolve, reject})))
+        return () => setPinAsker(null)
+    }, [])
 
     const ctx = useMemo<Ctx | null>(
         () => (user && settings ? {user, settings, toast, reloadSettings, reloadTables, onSelfChanged} : null),
@@ -269,6 +277,13 @@ export default function App() {
                         </Suspense>
                     </main>
                     {note && <div className={'toast ' + note.kind} role="status" aria-live="polite">{note.m}</div>}
+                    {pinAsk && <PinPrompt onOk={() => {
+                        pinAsk.resolve()
+                        setPinAsk(null)
+                    }} onCancel={() => {
+                        pinAsk.reject(new Error('Cancelled'))
+                        setPinAsk(null)
+                    }}/>}
                 </div>
             </AppCtx.Provider>
         </LangCtx.Provider>

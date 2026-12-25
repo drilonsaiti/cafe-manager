@@ -1,8 +1,9 @@
 import Database from 'better-sqlite3'
 import {app} from 'electron'
 import {join} from 'node:path'
-import {mkdirSync, readdirSync, rmSync} from 'node:fs'
-import type {Settings} from '../shared/types'
+import {mkdirSync, readdirSync, renameSync, rmSync} from 'node:fs'
+import type {SettingKey, Settings} from '../shared/types'
+import {DEFAULTS, storedSetting} from './settings'
 
 export let db: Database.Database
 export const dbPath = (): string => join(app.getPath('userData'), 'cafe.db')
@@ -25,22 +26,7 @@ export const run = (sql: string, ...p: unknown[]) => stmt(sql).run(...p)
 export const prepared = (sql: string): Database.Statement => stmt(sql)
 export const tx = <T>(fn: () => T): T => db.transaction(fn)()
 
-export const DEFAULTS: Settings = {
-    cafeName: 'My Café',
-    language: 'en', // 'en' | 'sq' | 'mk'
-    layout: 'classic', // 'classic' (tables, then order) | 'split' (tables | order on one page)
-    cardEnabled: '1',
-    address: '',
-    currency: 'EUR',
-    footer: 'Thank you!',
-    printMode: 'windows', // 'windows' | 'escpos' | 'none'
-    printerName: '',
-    silentPrint: '0',
-    escposTarget: '',
-    paperChars: '48',
-    keyboardShortcuts: '0',
-    adminIdleMin: '5' // an admin session ends after this many idle minutes ('0' = never)
-}
+export {DEFAULTS}
 
 const SCHEMA = `
     CREATE TABLE IF NOT EXISTS employees (
@@ -64,7 +50,6 @@ const SCHEMA = `
         id INTEGER PRIMARY KEY, order_id INTEGER NOT NULL REFERENCES orders (id) ON DELETE CASCADE,
         product_id INTEGER, name TEXT NOT NULL, price_cents INTEGER NOT NULL,
         qty INTEGER NOT NULL, printed_qty INTEGER NOT NULL DEFAULT 0);
-    CREATE INDEX IF NOT EXISTS idx_items_order ON order_items (order_id);
     CREATE TABLE IF NOT EXISTS payments (
         id INTEGER PRIMARY KEY, order_id INTEGER NOT NULL REFERENCES orders (id),
         method TEXT NOT NULL, amount_cents INTEGER NOT NULL, paid_at INTEGER NOT NULL,
@@ -85,7 +70,8 @@ export function getSettings(): Settings {
     if (!settingsCache) {
         const s: Record<string, string> = {...DEFAULTS}
         for (const r of all<{ key: string; value: string }>('SELECT key, value FROM settings')) {
-            if (Object.hasOwn(DEFAULTS, r.key)) s[r.key] = r.value
+            // checked like a new value: an old version or a restored backup may hold something no longer allowed
+            if (Object.hasOwn(DEFAULTS, r.key)) s[r.key] = storedSetting(r.key as SettingKey, r.value)
         }
         settingsCache = s as Settings
     }
@@ -113,7 +99,7 @@ function seed(): void {
     })
 }
 
-const SCHEMA_VERSION = 5
+const SCHEMA_VERSION = 6
 
 /**
  * Brings an older database up to date. Safe to run on every start and on existing data: it only adds what is
@@ -164,6 +150,13 @@ export function migrate(): void {
             CREATE TABLE IF NOT EXISTS login_fails (
                 employee_id INTEGER PRIMARY KEY, n INTEGER NOT NULL, until INTEGER NOT NULL);
         `)
+        // v6: order lines by order with product and quantity in the index itself ("most used" reads only the index;
+        // also serves every lookup by order); voids by order (emptying, merging and deleting orders no longer scan).
+        db.exec(`
+            CREATE INDEX IF NOT EXISTS idx_items_order_prod ON order_items(order_id, product_id, qty);
+            DROP INDEX IF EXISTS idx_items_order;
+            CREATE INDEX IF NOT EXISTS idx_voids_order ON voids(order_id);
+        `)
         db.pragma(`user_version = ${SCHEMA_VERSION}`)
     })()
 }
@@ -176,6 +169,8 @@ export function openDb(file = dbPath()): void {
     db.pragma('busy_timeout = 3000')
     db.pragma('temp_store = MEMORY')         // report GROUP BY / ORDER BY temp tables stay in RAM, not on disk
     db.pragma('journal_size_limit = 8388608') // keep the WAL file from staying large after a checkpoint
+    db.pragma('secure_delete = FAST')         // deleted rows are overwritten in their page, not left readable in the file
+    db.pragma('trusted_schema = OFF')         // table definitions may not call functions (matters for restored files)
     db.exec(SCHEMA)
     migrate()
     seed()
@@ -213,16 +208,29 @@ const pad = (n: number): string => String(n).padStart(2, '0')
 export async function makeBackup(dest?: string): Promise<string> {
     mkdirSync(backupDir(), {recursive: true})
     if (dest) {
-        await db.backup(dest)
+        await backupTo(dest)
         pruneSafetyCopies()
         return dest
     }
     const d = new Date()
     const file = join(backupDir(), `cafe-${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}.db`)
-    await db.backup(file)
+    await backupTo(file)
     const old = readdirSync(backupDir()).filter((f) => /^cafe-\d{4}-\d{2}-\d{2}\.db$/.test(f)).sort().slice(0, -30)
     for (const f of old) rmSync(join(backupDir(), f), {force: true})
     return file
+}
+
+/** Writes the copy next to its final name first, then renames: a crash never leaves a half-written backup. */
+async function backupTo(file: string): Promise<void> {
+    const tmp = file + '.partial'
+    rmSync(tmp, {force: true})
+    try {
+        await db.backup(tmp)
+        renameSync(tmp, file)
+    } catch (e) {
+        rmSync(tmp, {force: true})
+        throw e
+    }
 }
 
 /** Safety copies made before a restore or a reset: keep the newest 10 of each kind. */

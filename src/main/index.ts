@@ -1,10 +1,12 @@
-import {app, BrowserWindow, dialog, ipcMain, Menu, session} from 'electron'
+import {app, BrowserWindow, dialog, ipcMain, Menu, safeStorage, session} from 'electron'
 import {join} from 'node:path'
 import {pathToFileURL} from 'node:url'
 import {backupDir, idleMaintenance, openDb, scheduleBackups, shutdownDb} from './db'
+import {initPinKey} from './pinKey'
 import {shutdownPrinting} from './print'
 import {shutdownReports} from './reportsClient'
 import {api} from './api'
+import {CHANNELS} from '../shared/channels'
 import {authorize, isAppUrl, setAppUrl, setSession, validSender} from './security'
 
 let win: BrowserWindow | null = null
@@ -51,7 +53,8 @@ function createWindow(): void {
 }
 
 function registerIpc(): void {
-    for (const [name, fn] of Object.entries(api)) {
+    for (const name of CHANNELS) {
+        const fn = api[name]
         ipcMain.handle(name, (e, ...args: unknown[]) => {
             if (!validSender(e)) throw new Error('Blocked request')
             authorize(name)
@@ -80,6 +83,8 @@ if (!app.requestSingleInstanceLock()) {
         createWindow()
         try {
             openDb()
+            // PIN key kept by Windows; PINs made on another PC are reset here (see pinKey.ts)
+            initPinKey(join(app.getPath('userData'), 'pin.key'), safeStorage)
         } catch (e) {
             dialog.showErrorBox(
                 'Café Manager cannot open its data file',

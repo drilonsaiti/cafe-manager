@@ -130,7 +130,7 @@ const en = {
     admin: 'Admin',
     active: 'Active',
     save: 'Save',
-    employeesHint: 'A PIN is asked when an employee is selected at the start or after "Switch employee". Admins must have a PIN. Leave the PIN field empty to keep the current one.',
+    employeesHint: 'A PIN is asked when an employee is selected at the start or after "Switch employee". Admins need a PIN of 6 to 8 digits, staff 4 to 8. Leave the PIN field empty to keep the current one.',
     cafe: 'Café',
     cafeName: 'Café name',
     address: 'Address',
@@ -211,7 +211,7 @@ const en = {
     exact: 'Exact',
     partPaid: 'Paid {amount}. The rest stays on {table}.',
     setPinTitle: 'Choose your PIN',
-    setPinText: 'Admins need a PIN so nobody else can open Settings and Reports. Choose 4 to 8 digits.',
+    setPinText: 'Admins need a PIN so nobody else can open Settings and Reports. Choose 6 to 8 digits.',
     repeatPin: 'Repeat the PIN',
     pinMismatch: 'The two PINs are different',
     pinSaved: 'PIN saved',
@@ -257,7 +257,13 @@ const en = {
     lTable: 'Table name',
     lCategory: 'Category name',
     lProduct: 'Product name',
-    all: 'All'
+    all: 'All',
+    setPinTextStaff: 'Choose a new PIN of 4 to 8 digits. You will enter it each time you start.',
+    pinNeededTitle: 'Confirm with your PIN',
+    pinNeededText: 'This action needs your PIN.',
+    errAdminPinLen: 'An admin PIN must be 6 to 8 digits',
+    errPinNeeded: 'Enter your PIN to continue',
+    errCancelled: 'Cancelled'
 }
 export type Key = keyof typeof en
 
@@ -381,7 +387,7 @@ const sq: Record<Key, string> = {
     admin: 'Administrator',
     active: 'Aktiv',
     save: 'Ruaj',
-    employeesHint: 'PIN kërkohet kur zgjidhet një punonjës në fillim ose pas "Ndërro punonjësin". Administratorët duhet të kenë PIN. Lëre fushën bosh për të mbajtur PIN-in aktual.',
+    employeesHint: 'PIN kërkohet kur zgjidhet një punonjës në fillim ose pas "Ndërro punonjësin". Administratorët duhet të kenë PIN me 6 deri në 8 shifra, stafi 4 deri në 8. Lëre fushën bosh për të mbajtur PIN-in aktual.',
     cafe: 'Kafeneja',
     cafeName: 'Emri i kafenesë',
     address: 'Adresa',
@@ -461,7 +467,7 @@ const sq: Record<Key, string> = {
     exact: 'Saktë',
     partPaid: 'U paguan {amount}. Pjesa tjetër mbetet në {table}.',
     setPinTitle: 'Zgjidh PIN-in tënd',
-    setPinText: 'Administratorët duhet të kenë PIN që askush tjetër të mos hapë Cilësimet dhe Raportet. Zgjidh 4 deri në 8 shifra.',
+    setPinText: 'Administratorët duhet të kenë PIN që askush tjetër të mos hapë Cilësimet dhe Raportet. Zgjidh 6 deri në 8 shifra.',
     repeatPin: 'Përsërit PIN-in',
     pinMismatch: 'Dy PIN-et nuk përputhen',
     pinSaved: 'PIN-i u ruajt',
@@ -507,7 +513,13 @@ const sq: Record<Key, string> = {
     lTable: 'Emri i tavolinës',
     lCategory: 'Emri i kategorisë',
     lProduct: 'Emri i produktit',
-    all: 'Të gjitha'
+    all: 'Të gjitha',
+    setPinTextStaff: 'Zgjidh një PIN të ri me 4 deri në 8 shifra. Do ta shkruash sa herë që fillon.',
+    pinNeededTitle: 'Konfirmo me PIN-in tënd',
+    pinNeededText: 'Ky veprim kërkon PIN-in tënd.',
+    errAdminPinLen: 'PIN-i i administratorit duhet të ketë 6 deri në 8 shifra',
+    errPinNeeded: 'Shkruaj PIN-in për të vazhduar',
+    errCancelled: 'U anulua'
 }
 
 const mk: Record<Key, string> = {
@@ -630,7 +642,7 @@ const mk: Record<Key, string> = {
     admin: 'Администратор',
     active: 'Активен',
     save: 'Зачувај',
-    employeesHint: 'PIN се бара при избор на вработен на почеток или по „Промени вработен“. Администраторите мора да имаат PIN. Остави го полето празно за да го задржиш тековниот PIN.',
+    employeesHint: 'PIN се бара при избор на вработен на почеток или по „Промени вработен“. Администраторите мора да имаат PIN од 6 до 8 цифри, персоналот од 4 до 8. Остави го полето празно за да го задржиш тековниот PIN.',
     cafe: 'Кафуле',
     cafeName: 'Име на кафулето',
     address: 'Адреса',
@@ -710,7 +722,7 @@ const mk: Record<Key, string> = {
     exact: 'Точно',
     partPaid: 'Платено {amount}. Остатокот останува на {table}.',
     setPinTitle: 'Избери свој PIN',
-    setPinText: 'Администраторите мора да имаат PIN за никој друг да не ги отвора Поставките и Извештаите. Избери 4 до 8 цифри.',
+    setPinText: 'Администраторите мора да имаат PIN за никој друг да не ги отвора Поставките и Извештаите. Избери 6 до 8 цифри.',
     repeatPin: 'Повтори го PIN-от',
     pinMismatch: 'Двата PIN-а се различни',
     pinSaved: 'PIN-от е зачуван',
@@ -756,7 +768,13 @@ const mk: Record<Key, string> = {
     lTable: 'Име на маса',
     lCategory: 'Име на категорија',
     lProduct: 'Име на производ',
-    all: 'Сите'
+    all: 'Сите',
+    setPinTextStaff: 'Избери нов PIN од 4 до 8 цифри. Ќе го внесуваш секогаш кога почнуваш.',
+    pinNeededTitle: 'Потврди со својот PIN',
+    pinNeededText: 'Ова дејство бара твој PIN.',
+    errAdminPinLen: 'PIN-от на администраторот мора да има 6 до 8 цифри',
+    errPinNeeded: 'Внеси го PIN-от за да продолжиш',
+    errCancelled: 'Откажано'
 }
 
 const dict: Record<Lang, Record<Key, string>> = {en, sq, mk}
@@ -791,7 +809,8 @@ const ERRORS: [string, Key][] = [
     ['Table not found', 'errTableNotFound'], ['Category not found', 'errCategoryNotFound'],
     ['Only an admin can delete a closed order', 'errCloseAdminOnly'], ['The order is already on this table', 'errAlreadyHere'],
     ['Type DELETE ALL DATA to confirm', 'errConfirmReset'], ['Choose what to pay', 'errChoosePay'],
-    ['Auto logout must be 0 to 240 minutes', 'errIdle'], ['Blocked request', 'errBlocked']
+    ['Auto logout must be 0 to 240 minutes', 'errIdle'], ['Blocked request', 'errBlocked'],
+    ['An admin PIN must be 6 to 8 digits', 'errAdminPinLen'], ['Enter your PIN to continue', 'errPinNeeded'], ['Cancelled', 'errCancelled']
 ]
 /** Field names used in the core's validation messages. */
 const LABELS: Record<string, Key> = {'Name': 'lName', 'Table name': 'lTable', 'Category name': 'lCategory', 'Product name': 'lProduct'}

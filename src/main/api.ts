@@ -1,13 +1,13 @@
 import type {MessageBoxOptions, OpenDialogOptions, SaveDialogOptions} from 'electron'
 import {app, BrowserWindow, dialog} from 'electron'
 import {copyFileSync, rmSync} from 'node:fs'
-import {hostname} from 'node:os'
 import {join} from 'node:path'
 import Database from 'better-sqlite3'
 import {
     all,
     backupDir,
     closeDb,
+    db,
     dbPath,
     DEFAULTS,
     getSettings,
@@ -21,6 +21,7 @@ import {
 import type {PreviewData} from './print'
 import {orderRows, printRows, receiptWidth, sampleOrder, testRows} from './print'
 import {historySql} from './reports'
+import {cleanSetting} from './settings'
 import {runCsv, runReport, shutdownReports} from './reportsClient'
 import {
     adminUser,
@@ -29,9 +30,13 @@ import {
     clearMustSetPin,
     hashPin,
     int,
+    markPinConfirmed,
     me,
-    PIN_RE,
+    mustSetPinNow,
+    PIN_RESET,
+    pinRule,
     recordFail,
+    requirePin,
     sessionUser,
     setSession,
     stripControl,
@@ -113,7 +118,10 @@ type OrderHead = Omit<Order, 'items' | 'payment'> & {
 // roll-over of the "last 30 days" window.
 let menuVersion = 1
 let menuCache: { version: number; categories: Category[]; products: Product[] } | null = null
-let topCache: { day: string; products: Product[] } | null = null
+let topCache: { day: string; at: number; products: Product[] } | null = null
+/** Payments since the ranking was computed. The ranking is refreshed at most every TOP_REFRESH_MS. */
+let topDirty = false
+const TOP_REFRESH_MS = 10 * 60_000
 const bumpMenu = (): void => {
     menuVersion++;
     menuCache = null;
@@ -137,7 +145,15 @@ function activeMenu(): { version: number; categories: Category[]; products: Prod
 /** Top 10 products of the last 30 days (paid orders), padded from the menu while there is little history. */
 function topProducts(): Product[] {
     const day = new Date().toDateString()
-    if (topCache && topCache.day === day) return topCache.products
+    if (topCache && topCache.day === day) {
+        if (topDirty && now() - topCache.at >= TOP_REFRESH_MS) refreshTop() // rebuilt after this reply
+        return topCache.products
+    }
+    return computeTop(day)
+}
+
+function computeTop(day: string): Product[] {
+    topDirty = false
     const top = all<Product>(
         `SELECT p.id, p.category_id AS categoryId, p.name, p.price_cents AS priceCents, p.active
          FROM products p
@@ -153,7 +169,7 @@ function topProducts(): Product[] {
         const ids = new Set(top.map((p) => p.id))
         products = [...top, ...activeMenu().products.filter((p) => !ids.has(p.id))].slice(0, 10)
     }
-    topCache = {day, products}
+    topCache = {day, at: now(), products}
     return products
 }
 
@@ -180,8 +196,28 @@ const listTables = (): TableRow[] =>
                    WHERE t.active = 1
                    ORDER BY t.sort, t.id`)
 
+/** hasPin: the login screen asks for a PIN. A PIN marked for reset is chosen anew after login instead. */
+const HAS_PIN = `(pin_hash IS NOT NULL AND pin_hash <> '${PIN_RESET}') AS hasPin`
 const activeEmployees = (): Employee[] =>
-    all<Employee>('SELECT id, name, is_admin AS isAdmin, active, (pin_hash IS NOT NULL) AS hasPin FROM employees WHERE active=1 ORDER BY name')
+    all<Employee>(`SELECT id, name, is_admin AS isAdmin, active, ${HAS_PIN} FROM employees WHERE active=1 ORDER BY name`)
+
+type PinRow = { id: number; name: string; pin_hash: string | null; is_admin: number; active: number }
+const pinRow = (id: number): PinRow | undefined =>
+    one<PinRow>('SELECT id, name, pin_hash, is_admin, active FROM employees WHERE id=?', id)
+const realPin = (h: string | null): h is string => !!h && h !== PIN_RESET
+
+/**
+ * Checks an employee's PIN with the lockout. The attempt is counted BEFORE the (async) check, so guesses sent in
+ * parallel all hit the lockout; a correct PIN clears the count. Old hash formats are upgraded on success.
+ */
+async function checkPin(e: PinRow, pin: string): Promise<void> {
+    checkLock(e.id)
+    recordFail(e.id)
+    const v = await verifyPin(e.pin_hash!, pin)
+    if (!v.ok) throw new Error('Wrong PIN')
+    clearFails(e.id)
+    if (v.legacy) run('UPDATE employees SET pin_hash=? WHERE id=?', await hashPin(pin), e.id)
+}
 
 // ---------- orders ----------
 /** Two statements: order header (+ payment, if any) and its lines. */
@@ -283,55 +319,6 @@ const startOfToday = (): number => {
     return new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime()
 }
 
-/** A Windows printer share must be on THIS PC: a share on another computer would make Windows send it the
- *  user's login hash. Network printers are reached by IP/host and port instead. */
-const SHARE = /^\\\\([\w.-]+)\\[\w .-]+$/
-const localShareHost = (h: string): boolean =>
-    ['localhost', '127.0.0.1', hostname().toLowerCase()].includes(h.toLowerCase())
-const validPrinterTarget = (v: string): boolean => {
-    const share = SHARE.exec(v)
-    if (share) return localShareHost(share[1])
-    if (v.startsWith('\\')) return false
-    return /^COM\d{1,3}$/i.test(v) || /^[\w.-]+(:\d{1,5})?$/.test(v)
-}
-
-function cleanSetting(k: SettingKey, raw: unknown): string {
-    const v = typeof raw === 'string' ? stripControl(raw).trim() : ''
-    if (v.length > 200) throw new Error('Text is too long')
-    switch (k) {
-        case 'cafeName':
-            if (!v) throw new Error('Café name is required');
-            return v
-        case 'currency':
-            if (!/^[A-Za-z]{3}$/.test(v)) throw new Error('Currency must be a 3-letter code, for example EUR')
-            return v.toUpperCase()
-        case 'printMode':
-            if (!['windows', 'escpos', 'none'].includes(v)) throw new Error('Invalid printer type')
-            return v
-        case 'silentPrint':
-            return v === '1' ? '1' : '0'
-        case 'cardEnabled':
-            return v === '1' ? '1' : '0'
-        case 'keyboardShortcuts':
-            return v === '1' ? '1' : '0'
-        case 'language':
-            if (!['en', 'sq', 'mk'].includes(v)) throw new Error('Invalid language')
-            return v
-        case 'layout':
-            return v === 'split' ? 'split' : 'classic'
-        case 'paperChars':
-            return v === '32' ? '32' : '48'
-        case 'escposTarget':
-            if (v && !validPrinterTarget(v)) throw new Error('Printer address looks wrong. Use an IP address, \\\\localhost\\ShareName or COM3.')
-            return v
-        case 'adminIdleMin':
-            if (!/^\d{1,3}$/.test(v) || Number(v) > 240) throw new Error('Auto logout must be 0 to 240 minutes')
-            return String(Number(v))
-        default:
-            return v
-    }
-}
-
 export const api = {
     // ---------- session ----------
     /** Logs in and returns everything the first screen needs, in one round trip. */
@@ -339,21 +326,13 @@ export const api = {
         int(id, 'employee')
         const given = typeof pin === 'string' ? pin : ''
         checkLock(id)
-        const e = one<{ id: number; name: string; pin_hash: string | null; is_admin: number; active: number }>(
-            'SELECT id, name, pin_hash, is_admin, active FROM employees WHERE id=?', id)
+        const e = pinRow(id)
         if (!e || !e.active) throw new Error('Employee not found')
-        if (e.pin_hash) {
-            const v = await verifyPin(e.pin_hash, given)
-            if (!v.ok) {
-                recordFail(id)
-                throw new Error('Wrong PIN')
-            }
-            if (v.legacy) run('UPDATE employees SET pin_hash=? WHERE id=?', await hashPin(given), id)
-        }
-        clearFails(id)
+        if (realPin(e.pin_hash)) await checkPin(e, given)
         const user: User = {id: e.id, name: e.name, isAdmin: e.is_admin}
-        // An admin without a PIN would let anyone at the till into Settings: they must choose one first.
-        const mustSetPin = !!e.is_admin && !e.pin_hash
+        // Must choose a (new) PIN before anything else: an admin without one, an admin whose PIN is shorter than
+        // the admin rule, or anyone whose PIN was reset because the PIN key was not found on this PC.
+        const mustSetPin = e.pin_hash === PIN_RESET || (!!e.is_admin && (!e.pin_hash || !pinRule(true).test(given)))
         setSession(user, mustSetPin)
         return {user, tables: listTables(), mustSetPin}
     },
@@ -361,12 +340,29 @@ export const api = {
         setSession(null)
     },
 
-    /** The logged-in employee chooses their own PIN (required for admins before anything else). */
-    async setOwnPin(pin: string): Promise<void> {
+    /**
+     * The logged-in employee chooses their own PIN. Right after login when a new PIN is required; at any other time
+     * the current PIN must be given, so someone at an unattended till cannot take the account over.
+     */
+    async setOwnPin(pin: string, currentPin?: string): Promise<void> {
         const u = me()
-        if (typeof pin !== 'string' || !PIN_RE.test(pin)) throw new Error('PIN must be 4 to 8 digits')
+        if (typeof pin !== 'string' || !pinRule(u.isAdmin).test(pin))
+            throw new Error(u.isAdmin ? 'An admin PIN must be 6 to 8 digits' : 'PIN must be 4 to 8 digits')
+        if (!mustSetPinNow()) {
+            const e = pinRow(u.id)
+            if (e && realPin(e.pin_hash)) await checkPin(e, typeof currentPin === 'string' ? currentPin : '')
+        }
         run('UPDATE employees SET pin_hash=? WHERE id=?', await hashPin(pin), u.id)
         clearMustSetPin()
+    },
+
+    /** Re-enter your PIN: allows dangerous actions (see requirePin) for the next 2 minutes. */
+    async confirmPin(pin: string): Promise<void> {
+        const u = me()
+        const e = pinRow(u.id)
+        if (!e || !realPin(e.pin_hash)) throw new Error('Set your PIN first')
+        await checkPin(e, typeof pin === 'string' ? pin : '')
+        markPinConfirmed()
     },
 
     /** Everything the login screen needs, in one call. */
@@ -377,7 +373,7 @@ export const api = {
     // ---------- employees ----------
     listEmployees(includeInactive = false): Employee[] {
         if (includeInactive) adminUser()
-        return all<Employee>(`SELECT id, name, is_admin AS isAdmin, active, (pin_hash IS NOT NULL) AS hasPin
+        return all<Employee>(`SELECT id, name, is_admin AS isAdmin, active, ${HAS_PIN}
                               FROM employees ${includeInactive ? '' : 'WHERE active=1'}
                               ORDER BY name`)
     },
@@ -388,8 +384,18 @@ export const api = {
      */
     async saveEmployee(e: { id?: number; name: string; pin?: string | null; isAdmin: boolean; active: boolean }): Promise<SelfChange> {
         const name = text(e.name, 'Name')
-        if (typeof e.pin === 'string' && e.pin && !PIN_RE.test(e.pin)) throw new Error('PIN must be 4 to 8 digits')
-        const hash = typeof e.pin === 'string' && e.pin ? await hashPin(e.pin) : null
+        const newPin = typeof e.pin === 'string' && e.pin ? e.pin : null
+        const before = e.id === undefined ? undefined : pinRow(int(e.id, 'employee'))
+        const admin = !!e.isAdmin && !!e.active
+        if (newPin && !pinRule(admin).test(newPin))
+            throw new Error(admin ? 'An admin PIN must be 6 to 8 digits' : 'PIN must be 4 to 8 digits')
+        // Making someone an admin needs a new admin-length PIN (the length of a stored PIN is unknown).
+        if (admin && !before?.is_admin && !newPin) throw new Error('An admin PIN must be 6 to 8 digits')
+        // Anything that changes who can get into Settings needs the acting admin's PIN typed again.
+        const sensitive = newPin !== null || e.pin === null || !!e.isAdmin !== !!before?.is_admin ||
+            (!!before?.is_admin && !!e.active !== !!before?.active)
+        if (sensitive) requirePin()
+        const hash = newPin ? await hashPin(newPin) : null
         const id = tx(() => {
             let id = e.id === undefined ? undefined : int(e.id, 'employee')
             if (id) {
@@ -465,6 +471,7 @@ export const api = {
                 return
             }
             if (!user.isAdmin) throw new Error('Only an admin can delete a closed order')
+            requirePin()
             audit(order.status === 'PAID' ? 'paid-order-deleted' : 'order-deleted',
                 `#${id} ${order.table_name}`, order.status === 'PAID' ? order.total_cents : 0)
             run('DELETE FROM payments WHERE order_id=?', id)
@@ -831,6 +838,7 @@ export const api = {
     async resetBusinessData(confirmation: string): Promise<void> {
         adminUser()
         if (confirmation !== 'DELETE ALL DATA') throw new Error('Type DELETE ALL DATA to confirm')
+        requirePin()
         await makeBackup(join(backupDir(), `before-reset-${Date.now()}.db`))
         tx(() => {
             // Open orders reserve stock; return those units before clearing the orders.
@@ -846,6 +854,14 @@ export const api = {
             audit('business-data-reset', 'All orders, payments and voids deleted (backup saved first)')
         })
         bumpMenu()
+        // Deleted rows otherwise stay readable inside the file's free space (and in later backups): rebuild it.
+        await shutdownReports()
+        try {
+            db.exec('VACUUM')
+            db.pragma('wal_checkpoint(TRUNCATE)')
+        } catch (e) {
+            console.error('VACUUM after reset failed', e)
+        }
     },
 
     /** Runs in the reports worker thread: a long period never blocks the order screen. */
@@ -880,7 +896,9 @@ export const api = {
         invalidateSettings()
     },
 
+    /** A full copy of everything (incl. PIN hashes) to a place of the admin's choice: PIN re-entry first. */
     async backupNow(): Promise<string | null> {
+        requirePin()
         const d = new Date().toISOString().slice(0, 10)
         const r = await saveDlg({
             title: 'Save backup',
@@ -892,6 +910,7 @@ export const api = {
     },
 
     async restoreBackup(): Promise<boolean> {
+        requirePin()
         const r = await openDlg({
             title: 'Choose a backup file',
             properties: ['openFile'],
@@ -932,6 +951,7 @@ export function checkBackupFile(file: string): void {
     try {
         const t = new Database(file, {readonly: true, fileMustExist: true})
         try {
+            t.pragma('trusted_schema = OFF') // a crafted file's table definitions may not call functions
             const ok = t.pragma('integrity_check', {simple: true}) === 'ok'
             const tables = t.prepare("SELECT COUNT(*) c FROM sqlite_master WHERE type='table' AND name IN ('employees','cafe_tables','categories','products','orders','order_items','payments','voids','settings')").get() as { c: number }
             const extras = t.prepare("SELECT COUNT(*) c FROM sqlite_master WHERE type IN ('trigger','view')").get() as { c: number }
@@ -949,12 +969,16 @@ function checkMethod(method: unknown): asserts method is 'CASH' | 'CARD' {
     if (method === 'CARD' && getSettings().cardEnabled !== '1') throw new Error('Card payments are turned off')
 }
 
-/** A payment changes the "most used" ranking: rebuilt right after the reply is sent, not during the next table open. */
+/**
+ * A payment changes the "most used" ranking a little. Rebuilding it costs tens of milliseconds on a big database,
+ * so it happens at most every 10 minutes, after the reply was sent, never while someone opens a table.
+ */
 function refreshTop(): void {
-    topCache = null
+    topDirty = true
+    if (topCache && now() - topCache.at < TOP_REFRESH_MS) return
     setImmediate(() => {
         try {
-            topProducts()
+            if (topDirty) computeTop(new Date().toDateString())
         } catch { /* database closing */
         }
     })

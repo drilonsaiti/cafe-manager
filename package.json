@@ -1,8 +1,8 @@
 {
   "name": "cafe-manager",
   "version": "1.0.0",
-  "description": "Simple offline caf\u00e9 table & order manager for Windows",
-  "author": "Caf\u00e9 Manager",
+  "description": "Simple offline café table & order manager for Windows",
+  "author": "Café Manager",
   "main": "./out/main/index.js",
   "scripts": {
     "dev": "electron-vite dev",
@@ -13,7 +13,7 @@
     "dist": "npm run check && electron-vite build && electron-builder --win nsis"
   },
   "dependencies": {
-    "better-sqlite3": "^13.0.3"
+    "better-sqlite3": "^13.2.0"
   },
   "devDependencies": {
     "@types/better-sqlite3": "^7.6.11",
