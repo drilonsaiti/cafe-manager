@@ -436,6 +436,8 @@ function PayModal({order, onClose, onDone, onPartial}: {
     return (
         <>
             <Modal title={order.tableName} onClose={onClose} dismissable={false} className="pay" focusField={false}>
+                <div className="pay-cols">
+                <div className="pay-col">
                 <div className="segmented full">
                     <button className={'seg' + (!split ? ' on' : '')} onClick={() => setSplit(false)}>{t('payAll')}</button>
                     <button className={'seg' + (split ? ' on' : '')} onClick={() => setSplit(true)}>{t('paySplit')}</button>
@@ -463,6 +465,8 @@ function PayModal({order, onClose, onDone, onPartial}: {
                             <span>{i.qty} × {i.name}</span><span>{money(i.qty * i.priceCents, cur)}</span></div>)}
                     </div>
                 )}
+                </div>
+                <div className="pay-col">
                 {cardOn && (
                     <div className="segmented full">
                         <button className={'seg big' + (method === 'CASH' ? ' on' : '')}
@@ -486,6 +490,8 @@ function PayModal({order, onClose, onDone, onPartial}: {
                         </div>}
                     </div>
                 )}
+                </div>
+                </div>
                 <div className="row2">
                     <button className={'btn big' + (printOn ? '' : ' primary')} disabled={busy}
                             onClick={() => pay(false)}>{t('pay')}</button>

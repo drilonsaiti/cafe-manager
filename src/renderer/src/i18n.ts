@@ -263,7 +263,9 @@ const en = {
     pinNeededText: 'This action needs your PIN.',
     errAdminPinLen: 'An admin PIN must be 6 to 8 digits',
     errPinNeeded: 'Enter your PIN to continue',
-    errCancelled: 'Cancelled'
+    errCancelled: 'Cancelled',
+    uiScale: 'Screen size',
+    uiScaleAuto: 'Automatic: bigger on big screens'
 }
 export type Key = keyof typeof en
 
@@ -519,7 +521,9 @@ const sq: Record<Key, string> = {
     pinNeededText: 'Ky veprim kërkon PIN-in tënd.',
     errAdminPinLen: 'PIN-i i administratorit duhet të ketë 6 deri në 8 shifra',
     errPinNeeded: 'Shkruaj PIN-in për të vazhduar',
-    errCancelled: 'U anulua'
+    errCancelled: 'U anulua',
+    uiScale: 'Madhësia në ekran',
+    uiScaleAuto: 'Automatike: më e madhe në ekrane të mëdha'
 }
 
 const mk: Record<Key, string> = {
@@ -774,7 +778,9 @@ const mk: Record<Key, string> = {
     pinNeededText: 'Ова дејство бара твој PIN.',
     errAdminPinLen: 'PIN-от на администраторот мора да има 6 до 8 цифри',
     errPinNeeded: 'Внеси го PIN-от за да продолжиш',
-    errCancelled: 'Откажано'
+    errCancelled: 'Откажано',
+    uiScale: 'Големина на екранот',
+    uiScaleAuto: 'Автоматски: поголемо на големи екрани'
 }
 
 const dict: Record<Lang, Record<Key, string>> = {en, sq, mk}

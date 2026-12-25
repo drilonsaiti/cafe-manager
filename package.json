@@ -13,6 +13,7 @@
     "dist": "npm run check && electron-vite build && electron-builder --win nsis"
   },
   "dependencies": {
+    "@fontsource-variable/onest": "^5.3.2",
     "better-sqlite3": "^13.2.0"
   },
   "devDependencies": {

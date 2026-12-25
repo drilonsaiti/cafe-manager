@@ -3,12 +3,15 @@ import {useApp} from '../ctx'
 import {elapsed, useClock} from '../clock'
 import {useT} from '../i18n'
 import {money} from '../util'
+import {IconClock} from '../icons'
 import {useTables} from '../tablesStore'
 import type {TableRow} from '../../../shared/types'
 
 /** Only this small component re-renders when the clock ticks, not the tiles around it. */
 function Elapsed({since}: { since: number }) {
-    return <span className="timer">{elapsed(useClock() - since)}</span>
+    const ms = useClock() - since
+    // over an hour at the table: the time turns red so it is noticed
+    return <span className={'timer' + (ms >= 3600_000 ? ' long' : '')}><IconClock size={14}/>{elapsed(ms)}</span>
 }
 
 const Tile = memo(function Tile({t, cur, free, selected, onOpen}: {

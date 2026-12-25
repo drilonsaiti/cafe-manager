@@ -73,6 +73,13 @@ General; 0 turns it off).
   login the demo admin must choose a PIN (6-8 digits). Add your own employees, then deactivate the demo one.
 - PINs tell employees apart and keep staff out of Settings; they do not protect the data file itself (see Security).
 
+## Look and screen sizes
+
+- Works from a 1024×640 till screen up to full HD and larger. On big screens everything is scaled up automatically so
+  buttons and prices stay large; change it in Settings → General → Screen size (Automatic, 100–150%).
+- Occupied tables are shown in brass with their total and time; a table open for over an hour shows its time in red.
+- Font: Onest (bundled, works offline; covers Albanian and Macedonian). Light and dark mode.
+
 ## Security
 
 - **Who is logged in is decided by the app core, not the screen.** Staff cannot reach admin functions (settings, menu,

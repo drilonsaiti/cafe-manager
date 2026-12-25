@@ -165,6 +165,7 @@ function MenuAdmin() {
             <div className="card">
                 <h3>{t('products')}</h3>
                 <input className="product-search" type="search" placeholder={t('searchProducts')} aria-label={t('searchProducts')} value={productSearch} onChange={(e) => setProductSearch(e.target.value)}/>
+                <div className="product-table">
                 <div className="rowline headrow">
                     <span className="grow"/><span className="price">{t('buyPrice')}</span><span
                     className="price">{t('sellPrice')}</span><span className="price">{t('quantity')}</span><span className="oncol" title={t('trackStockHint')}>{t('trackStock')}</span><span className="catcol">{t('categoryCol')}</span><span
@@ -175,7 +176,7 @@ function MenuAdmin() {
                                 onDelete={setDelProd}/>
                 ))}
                 {sel !== null && (
-                    <div className="rowline">
+                    <div className="rowline newrow">
                         <input placeholder={t('newProduct')} value={pn} onChange={(e) => setPn(e.target.value)}/>
                         <input className="price" placeholder="0.60" value={pb} onChange={(e) => setPb(e.target.value)}/>
                         <input className="price" placeholder="1.50" value={pp} onChange={(e) => setPp(e.target.value)}/>
@@ -202,6 +203,7 @@ function MenuAdmin() {
                         }}>{t('add')}</button>
                     </div>
                 )}
+                </div>
                 <p className="mute">{t('menuHint')}</p>
                 <p className="mute">{t('trackStockHint')}</p>
             </div>
@@ -386,6 +388,15 @@ function SettingsAdmin() {
                     <select value={s.layout} onChange={(e) => set('layout', e.target.value)}>
                         <option value="classic">{t('layoutClassic')}</option>
                         <option value="split">{t('layoutSplit')}</option>
+                    </select>
+                </label>
+                <label className="field">{t('uiScale')}
+                    <select value={s.uiScale} onChange={(e) => set('uiScale', e.target.value)}>
+                        <option value="auto">{t('uiScaleAuto')}</option>
+                        <option value="100">100%</option>
+                        <option value="115">115%</option>
+                        <option value="130">130%</option>
+                        <option value="150">150%</option>
                     </select>
                 </label>
                 <label className="check"><input type="checkbox" checked={s.cardEnabled === '1'}

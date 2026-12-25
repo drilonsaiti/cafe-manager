@@ -1,3 +1,14 @@
+# UI refresh
+
+- **Responsive**: the top bar never wraps (labels give way on small screens); Settings → Menu product rows use a fixed
+  grid and never get cut off (categories stack above products on small screens); order lines keep the remove button
+  visible; on short screens the payment dialog shows bill and payment side by side.
+- **Big screens**: automatic scaling (1920×1080 looks like a larger 1440 layout instead of tiny tiles), with a
+  "Screen size" setting (Automatic, 100%, 115%, 130%, 150%).
+- **Look**: new palette (stone background, bottle-green actions, brass for occupied tables, red only for errors and
+  delete), bundled Onest font with aligned figures, theme toggle as an icon, tables open over an hour flagged.
+- Dark mode reworked on the same palette.
+
 # Audit fixes (round 2)
 
 Schema version 5 -> 6, applied automatically on first start (about 0.3 s on two years of data).

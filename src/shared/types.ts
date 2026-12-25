@@ -97,7 +97,7 @@ export interface HistoryRow {
 
 export type SettingKey =
     | 'cafeName' | 'address' | 'currency' | 'footer' | 'language' | 'layout' | 'cardEnabled'
-    | 'printMode' | 'printerName' | 'silentPrint' | 'escposTarget' | 'paperChars' | 'keyboardShortcuts' | 'adminIdleMin'
+    | 'printMode' | 'printerName' | 'silentPrint' | 'escposTarget' | 'paperChars' | 'keyboardShortcuts' | 'adminIdleMin' | 'uiScale'
 export type Settings = Record<SettingKey, string>
 
 export interface Report {

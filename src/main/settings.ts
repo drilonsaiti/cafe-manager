@@ -16,7 +16,8 @@ export const DEFAULTS: Settings = {
     escposTarget: '',
     paperChars: '48',
     keyboardShortcuts: '0',
-    adminIdleMin: '5' // an admin session ends after this many idle minutes ('0' = never)
+    adminIdleMin: '5', // an admin session ends after this many idle minutes ('0' = never)
+    uiScale: 'auto' // 'auto' (bigger on big screens) | '100' | '115' | '130' | '150'
 }
 
 /** A Windows printer share must be on THIS PC: a share on another computer would make Windows send it the
@@ -63,6 +64,8 @@ export function cleanSetting(k: SettingKey, raw: unknown): string {
         case 'escposTarget':
             if (v && !validPrinterTarget(v)) throw new Error('Printer address looks wrong. Use an IP address, \\\\localhost\\ShareName or COM3.')
             return v
+        case 'uiScale':
+            return ['auto', '100', '115', '130', '150'].includes(v) ? v : 'auto'
         case 'adminIdleMin':
             if (!/^\d{1,3}$/.test(v) || Number(v) > 240) throw new Error('Auto logout must be 0 to 240 minutes')
             return String(Number(v))

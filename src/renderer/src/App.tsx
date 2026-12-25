@@ -4,7 +4,7 @@ import type {Ctx} from './ctx'
 import {AppCtx, useApp} from './ctx'
 import {SetPin} from './screens/SetPin'
 import {PinPrompt} from './screens/PinPrompt'
-import {IconSwitch} from './icons'
+import {IconMoon, IconSun, IconSwitch} from './icons'
 import {errorText, LangCtx, normalizeLang, setLang, translate, useT} from './i18n'
 import {initials, money} from './util'
 import {patchTable, setTables} from './tablesStore'
@@ -131,6 +131,24 @@ export default function App() {
         }
     }, [user, settings?.adminIdleMin, endSession, lang])
 
+    // Screen size: on a big screen everything grows (touch targets, prices), so a 1920 px till does not look like a
+    // tiny 1366 px layout. The width the layout really has (after scaling) decides the compact top bar, settings, ...
+    useEffect(() => {
+        const pref = settings?.uiScale ?? 'auto'
+        const apply = (): void => {
+            const raw = pref === 'auto' ? Math.min(window.innerWidth / 1440, window.innerHeight / 820) : Number(pref) / 100
+            const f = Math.max(1, Math.min(1.6, Math.floor(raw * 20) / 20))
+            const root = document.documentElement
+            root.style.zoom = f === 1 ? '' : String(f)
+            const w = window.innerWidth / f
+            root.dataset.size = w < 1100 ? 'xs' : w < 1300 ? 's' : 'l'
+            root.dataset.h = window.innerHeight / f < 720 ? 'short' : 'tall'
+        }
+        apply()
+        window.addEventListener('resize', apply)
+        return () => window.removeEventListener('resize', apply)
+    }, [settings?.uiScale])
+
     // The core asks for the PIN again before dangerous admin actions: one prompt for the whole app.
     const [pinAsk, setPinAsk] = useState<{ resolve: () => void; reject: (e: Error) => void } | null>(null)
     useEffect(() => {
@@ -236,7 +254,7 @@ export default function App() {
             <AppCtx.Provider value={ctx}>
                 <div className="shell">
                     <nav className="topbar noprint">
-                        <div className="brand">{settings.cafeName}</div>
+                        <div className="brand" title={settings.cafeName}>{settings.cafeName}</div>
                         <div className="segmented">
                             {tabs.filter((x) => x[2]).map(([s, label]) => (
                                 <button key={s} className={'seg' + (active === s ? ' on' : '')}
@@ -244,11 +262,14 @@ export default function App() {
                             ))}
                         </div>
                         <div className="spacer"/>
-                        <div className="who"><span className="avatar sm">{initials(user.name)}</span>{user.name}</div>
-                        <button className="btn sm theme-toggle" onClick={() => setDarkMode((value) => !value)}>
-                            {darkMode ? t('lightMode') : t('darkMode')}
+                        <div className="who" title={user.name}><span className="avatar sm">{initials(user.name)}</span>
+                            <span className="who-name">{user.name}</span></div>
+                        <button className="icon-btn theme-toggle" aria-label={darkMode ? t('lightMode') : t('darkMode')}
+                                title={darkMode ? t('lightMode') : t('darkMode')} onClick={() => setDarkMode((value) => !value)}>
+                            {darkMode ? <IconSun/> : <IconMoon/>}
                         </button>
-                        <button className="btn sm" onClick={logout}><IconSwitch size={18}/>{t('switchEmployee')}
+                        <button className="btn sm switch-btn" onClick={logout} title={t('switchEmployee')}>
+                            <IconSwitch size={18}/><span className="label">{t('switchEmployee')}</span>
                         </button>
                     </nav>
                     <main className={'main' + (onTables && (split || screen === 'order') ? ' fill' : '')}>

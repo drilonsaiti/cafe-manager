@@ -1,55 +1,72 @@
 :root {
-    --bg: #eef1f4;
+    /* stone counter, bottle-green actions, brass for tables that are running a bill, red only for danger */
+    --bg: #edefec;
     --surface: #fff;
-    --ink: #141a22;
-    --ink2: #3a4553;
-    --mute: #6a7686;
-    --line: #e0e5eb;
-    --line2: #cdd5dd;
-    --accent: #2447d6;
-    --accent-soft: #e9eeff;
-    --free: #12875a;
-    --free-bg: #e9f6ef;
-    --free-line: #bfe3cf;
-    --busy: #d23b3b;
-    --busy-bg: #fdeeee;
-    --busy-line: #f3c4c4;
-    --amber: #e8a317;
+    --sunken: #e3e7e3;
+    --ink: #17211c;
+    --ink2: #3c4842;
+    --mute: #66726b;
+    --line: #dde2de;
+    --line2: #c7cfc9;
+    --accent: #0e6b4f;
+    --accent-hover: #0a5840;
+    --accent-soft: #e2f0ea;
+    --accent-line: #b8d9ca;
+    --free: #2b7a58;
+    --free-bg: #e5f3ec;
+    --free-line: #bfe0cf;
+    --busy: #94600c;
+    --busy-strong: #6f4706;
+    --busy-bg: #fff3dc;
+    --busy-line: #ecd29a;
+    --danger: #b93a2b;
+    --danger-bg: #fdecea;
+    --danger-line: #f1c3bd;
+    --amber: #c98a1a;
     --amber-bg: #fff6df;
     --amber-line: #f1d9a0;
-    --hover: #f6f8fa;
-    --hover-accent: #f6f8ff;
-    --hover-warm: #fff0c8;
-    --r-lg: 20px;
+    --hover: #f4f6f4;
+    --hover-accent: #eef6f2;
+    --hover-warm: #ffeec8;
+    --focus: #5aa98a;
+    --r-lg: 18px;
     --r-md: 14px;
     --r-sm: 10px;
-    --pop: 0 10px 28px rgba(15, 22, 32, .2)
+    --pop: 0 14px 36px rgba(16, 26, 21, .18), 0 2px 6px rgba(16, 26, 21, .08)
 }
 
 html[data-theme="dark"] {
     color-scheme: dark;
-    --bg: #11161d;
-    --surface: #1b232d;
-    --ink: #edf2f7;
-    --ink2: #c4ced9;
-    --mute: #96a4b4;
-    --line: #303b48;
-    --line2: #435162;
-    --accent: #829bff;
-    --accent-soft: #293654;
-    --free: #52c794;
-    --free-bg: #1b342b;
-    --free-line: #315b47;
-    --busy: #ff7777;
-    --busy-bg: #3a2529;
-    --busy-line: #66383e;
+    --bg: #0f1412;
+    --surface: #18201c;
+    --sunken: #121915;
+    --ink: #e7eeea;
+    --ink2: #bfcbc4;
+    --mute: #8e9c94;
+    --line: #2a3530;
+    --line2: #3a4741;
+    --accent: #5cc69b;
+    --accent-hover: #74d3ac;
+    --accent-soft: #1d3a2f;
+    --accent-line: #2f5a49;
+    --free: #5cc69b;
+    --free-bg: #17322a;
+    --free-line: #2b5546;
+    --busy: #f0be5e;
+    --busy-strong: #f7d38d;
+    --busy-bg: #33291a;
+    --busy-line: #5e4a24;
+    --danger: #ff8a7a;
+    --danger-bg: #3a2220;
+    --danger-line: #6b3631;
     --amber: #edbd55;
     --amber-bg: #3a3120;
     --amber-line: #64512c;
-    --hover: #27313d;
-    --hover-accent: #293654;
+    --hover: #222c27;
+    --hover-accent: #1d3a2f;
     --hover-warm: #493d27;
-    --pop: 0 10px 28px rgba(0, 0, 0, .5)
+    --focus: #5cc69b;
+    --pop: 0 14px 36px rgba(0, 0, 0, .55)
 }
 
 html[data-theme="dark"] body { color-scheme: dark }
@@ -66,7 +83,8 @@ html, body, #root {
 body {
     background: var(--bg);
     color: var(--ink);
-    font: 16px/1.4 "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+    font: 16px/1.45 "Onest Variable", "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+    font-feature-settings: "tnum" 1; /* every amount, quantity and time lines up */
     user-select: none;
     -webkit-user-select: none;
     -webkit-font-smoothing: antialiased
@@ -97,7 +115,7 @@ button {
 }
 
 :focus-visible {
-    outline: 3px solid #9db6ff;
+    outline: 3px solid var(--focus);
     outline-offset: 2px
 }
 
@@ -257,17 +275,18 @@ h4 {
 }
 
 .btn.primary:hover {
-    background: #1d3dba
+    background: var(--accent-hover);
+    border-color: var(--accent-hover)
 }
 
 .btn.danger {
-    background: #fff;
-    border-color: var(--busy-line);
-    color: #b42323
+    background: var(--surface);
+    border-color: var(--danger-line);
+    color: var(--danger)
 }
 
 .btn.danger:hover {
-    background: var(--busy-bg)
+    background: var(--danger-bg)
 }
 
 .btn.sm {
@@ -320,7 +339,7 @@ h4 {
     display: inline-flex;
     gap: 4px;
     padding: 4px;
-    background: #e4e9ee;
+    background: var(--sunken);
     border-radius: 14px;
     flex-wrap: wrap
 }
@@ -359,7 +378,7 @@ h4 {
 .seg.on {
     background: var(--surface);
     color: var(--ink);
-    box-shadow: 0 1px 2px rgba(15, 22, 32, .14)
+    box-shadow: 0 1px 2px rgba(16, 26, 21, .16)
 }
 
 /* ---------- tables board ---------- */
@@ -460,8 +479,13 @@ h4 {
 .timer {
     font-size: 15px;
     font-weight: 600;
-    color: #a02a2a;
+    color: var(--busy-strong);
     font-variant-numeric: tabular-nums
+}
+
+/* a table that has been open for over an hour */
+.timer.long {
+    color: var(--danger)
 }
 
 .tables.small {
@@ -581,7 +605,7 @@ h4 {
 .stepper {
     display: inline-flex;
     align-items: center;
-    background: #eef1f4;
+    background: var(--sunken);
     border-radius: 999px
 }
 
@@ -659,7 +683,7 @@ h4 {
     min-height: 84px;
     border-radius: 16px;
     border: 1px solid var(--line);
-    background: #f6f8fa;
+    background: var(--hover);
     display: flex;
     flex-direction: column;
     align-items: center;
@@ -688,24 +712,24 @@ h4 {
 }
 
 .prod:active small {
-    color: #d6e0ff
+    color: #cfe9dd
 }
 
 .prod.hot {
     min-height: 68px;
-    background: var(--amber-bg);
-    border-color: var(--amber-line)
+    background: var(--accent-soft);
+    border-color: var(--accent-line)
 }
 
 .prod.hot:hover {
-    background: var(--hover-warm)
+    background: #d3e9df
 }
 
 /* ---------- dialogs ---------- */
 .overlay {
     position: fixed;
     inset: 0;
-    background: rgba(15, 22, 32, .45);
+    background: rgba(13, 22, 18, .48);
     display: flex;
     align-items: center;
     justify-content: center;
@@ -757,7 +781,7 @@ h4 {
 }
 
 .bill {
-    background: #f6f8fa;
+    background: var(--hover);
     border-radius: var(--r-md);
     padding: 8px 14px;
     max-height: 26vh;
@@ -886,7 +910,7 @@ h4 {
 
 .err {
     min-height: 22px;
-    color: var(--busy);
+    color: var(--danger);
     font-weight: 600;
     text-align: center
 }
@@ -1103,7 +1127,8 @@ input.off {
 }
 
 .toast.err {
-    background: var(--busy)
+    background: var(--danger);
+    color: #fff
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -1221,9 +1246,9 @@ input.off {
 .preview-products > div {
     width: clamp(110px, 22%, 170px);
     min-height: 68px;
-    border: 1px solid var(--amber-line);
-    border-radius: 16px;
-    background: var(--amber-bg);
+    border: 1px solid var(--accent-line);
+    border-radius: 14px;
+    background: var(--accent-soft);
     display: flex;
     flex-direction: column;
     align-items: center;
@@ -1236,7 +1261,7 @@ input.off {
     display: block;
     height: 7px;
     border-radius: 999px;
-    background: var(--amber-line)
+    background: var(--accent-line)
 }
 
 .preview-products span { width: 54% }
@@ -1247,37 +1272,35 @@ input.off {
 }
 
 html[data-theme="dark"] .avatar {
-    background: #2b3850;
-    color: #f1f4ff
+    background: #2c3a33;
+    color: #eef5f1
 }
 
-html[data-theme="dark"] .segmented { background: #141b23 }
-html[data-theme="dark"] .seg.on { background: #2b3541 }
 html[data-theme="dark"] .btn:hover { background: var(--hover) }
 html[data-theme="dark"] .btn.primary,
-html[data-theme="dark"] .btn.primary:hover { background: #465fca; border-color: #465fca; color: #fff }
-html[data-theme="dark"] .btn.danger { background: var(--surface); color: var(--busy); border-color: var(--busy-line) }
+html[data-theme="dark"] .btn.primary:hover { background: var(--accent); border-color: var(--accent); color: #0b1410 }
+html[data-theme="dark"] .btn.primary:hover { background: var(--accent-hover); border-color: var(--accent-hover) }
 html[data-theme="dark"] .icon-btn:hover { background: var(--hover) }
-html[data-theme="dark"] .stepper { background: #2a3440 }
-html[data-theme="dark"] .stepper button:active { background: #435162 }
-html[data-theme="dark"] .prod { background: #252f3a; border-color: var(--line); color: var(--ink) }
+html[data-theme="dark"] .stepper { background: #25302a }
+html[data-theme="dark"] .stepper button:active { background: #3a4741 }
+html[data-theme="dark"] .prod { background: #212b26; border-color: var(--line); color: var(--ink) }
 html[data-theme="dark"] .prod:hover { background: var(--hover) }
-html[data-theme="dark"] .prod.hot { background: var(--amber-bg); border-color: var(--amber-line) }
-html[data-theme="dark"] .prod:active { background: #465fca; border-color: #465fca; color: #fff }
-html[data-theme="dark"] .prod:active small { color: #e0e7ff }
+html[data-theme="dark"] .prod.hot { background: var(--accent-soft); border-color: var(--accent-line) }
+html[data-theme="dark"] .prod:active { background: var(--accent); border-color: var(--accent); color: #0b1410 }
+html[data-theme="dark"] .prod:active small { color: #0b1410 }
 html[data-theme="dark"] .bill,
-html[data-theme="dark"] .timeline div { background: #222c37 }
-html[data-theme="dark"] .stat.hero { background: #10151b; border-color: #10151b; color: #fff }
-html[data-theme="dark"] .stat.hero span { color: #aab5c3 }
-html[data-theme="dark"] .toast { background: #e5ebf2; color: #111820 }
-html[data-theme="dark"] .toast.err { background: #a92f39; color: #fff }
+html[data-theme="dark"] .timeline div { background: #1f2823 }
+html[data-theme="dark"] .stat.hero { background: #0b100e; border-color: #0b100e; color: #fff }
+html[data-theme="dark"] .stat.hero span { color: #a9b7af }
+html[data-theme="dark"] .toast { background: #e7eeea; color: #111a15 }
+html[data-theme="dark"] .toast.err { background: #a8352a; color: #fff }
 html[data-theme="dark"] input,
 html[data-theme="dark"] select { background-color: var(--surface); color: var(--ink); border-color: var(--line2) }
 html[data-theme="dark"] .range input,
 html[data-theme="dark"] .rowline input:not([type=checkbox]),
 html[data-theme="dark"] .rowline select,
 html[data-theme="dark"] .field input,
-html[data-theme="dark"] .field select { background: #222c37 }
+html[data-theme="dark"] .field select { background: #1f2823 }
 html[data-theme="dark"] .login { background: var(--bg) }
 html[data-theme="dark"] .notice { color: #f3d487 }
 html[data-theme="dark"] .new { color: #edc66d }
@@ -1308,7 +1331,7 @@ html[data-theme="dark"] .placeholder { background: var(--surface) }
 
 /* ---------- receipt preview ---------- */
 .paper-wrap {
-    background: #e4e9ee;
+    background: var(--sunken);
     border-radius: var(--r-md);
     padding: 16px;
     display: flex;
@@ -1360,7 +1383,7 @@ html[data-theme="dark"] .placeholder { background: var(--surface) }
 }
 
 .timeline div {
-    background: #f6f8fa;
+    background: var(--hover);
     border-radius: var(--r-md);
     padding: 10px 12px;
     display: flex;
@@ -1392,7 +1415,7 @@ html[data-theme="dark"] .placeholder { background: var(--surface) }
 }
 
 .stat.hero span {
-    color: #aab5c3
+    color: #a9b7af
 }
 
 .notice {
@@ -1466,7 +1489,7 @@ html, button, .tile, .prod {
 }
 
 .prod .stock.low {
-    color: #a86f00
+    color: var(--busy)
 }
 
 .prod.out, .prod:disabled {
@@ -1475,7 +1498,7 @@ html, button, .tile, .prod {
 }
 
 .prod.out .stock {
-    color: var(--busy)
+    color: var(--danger)
 }
 
 /* "More" menu on the order header */
@@ -1516,7 +1539,7 @@ html, button, .tile, .prod {
 }
 
 .more-menu .danger-text {
-    color: var(--busy)
+    color: var(--danger)
 }
 
 /* split bill */
@@ -1579,9 +1602,9 @@ html, button, .tile, .prod {
 }
 
 .cash-calc .change.short {
-    background: var(--busy-bg);
-    border-color: var(--busy-line);
-    color: var(--busy)
+    background: var(--danger-bg);
+    border-color: var(--danger-line);
+    color: var(--danger)
 }
 
 /* choosing a PIN after the first admin login */
@@ -1641,6 +1664,247 @@ html[data-theme="dark"] .more-menu button {
     margin-bottom: -20px;
     padding: 12px 0 20px;
     background: var(--surface);
-    box-shadow: 0 -10px 12px -10px rgba(15, 22, 32, .15)
+    box-shadow: 0 -10px 12px -10px rgba(16, 26, 21, .15)
 }
 
+
+/* ==================== look & responsive layer ====================
+   Sizes below react to html[data-size] (set by App from the width the layout really has after scaling),
+   not to @media, because big screens are scaled up as a whole. */
+
+h1, h2, h3 {
+    letter-spacing: -.015em
+}
+
+/* ---------- top bar: never wraps; labels give way first ---------- */
+.topbar {
+    gap: 12px;
+    min-height: 64px
+}
+
+.brand {
+    flex: 0 1 auto;
+    min-width: 0;
+    max-width: 240px;
+    margin-right: 6px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis
+}
+
+.topbar .segmented {
+    flex: none;
+    flex-wrap: nowrap
+}
+
+.topbar .seg, .switch-btn, .who {
+    white-space: nowrap
+}
+
+.who {
+    min-width: 0
+}
+
+.who-name {
+    max-width: 200px;
+    overflow: hidden;
+    text-overflow: ellipsis
+}
+
+.theme-toggle {
+    color: var(--ink2)
+}
+
+html[data-size="s"] .who-name {
+    max-width: 160px
+}
+
+html[data-size="xs"] .who-name,
+html[data-size="xs"] .switch-btn .label {
+    display: none
+}
+
+html[data-size="xs"] .switch-btn,
+html[data-size="xs"] .topbar .seg {
+    padding: 0 12px
+}
+
+html[data-size="xs"] .brand {
+    max-width: 130px
+}
+
+/* ---------- tables: free tables stay quiet, running bills stand out in brass ---------- */
+.tile {
+    border-width: 1px;
+    border-radius: 16px;
+    box-shadow: 0 1px 0 rgba(16, 26, 21, .04)
+}
+
+.tile.free .state {
+    color: var(--mute);
+    font-weight: 500
+}
+
+.tile.busy {
+    background: var(--busy-bg);
+    border-color: var(--busy-line);
+    box-shadow: inset 0 3px 0 var(--busy)
+}
+
+.tile.busy .sum {
+    color: var(--busy-strong);
+    font-size: 26px
+}
+
+.tile.busy .by {
+    color: var(--ink2)
+}
+
+.timer {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px
+}
+
+.tile.sel {
+    border-color: var(--accent);
+    box-shadow: inset 0 0 0 2px var(--accent)
+}
+
+.legend .dot.busy, .tile .dot.busy {
+    background: var(--busy)
+}
+
+/* ---------- order screen: the ticket keeps a sensible share of the width ---------- */
+.order {
+    grid-template-columns: clamp(340px, 31%, 460px) minmax(0, 1fr)
+}
+
+.total b {
+    letter-spacing: -.02em
+}
+
+/* ---------- settings → menu: categories narrow, product rows on a fixed grid that never cuts off ---------- */
+.cols.menu-admin {
+    grid-template-columns: minmax(240px, 300px) minmax(0, 1fr)
+}
+
+html[data-size="xs"] .cols.menu-admin {
+    grid-template-columns: minmax(0, 1fr)
+}
+
+.product-table {
+    display: grid;
+    gap: 6px;
+    overflow-x: auto
+}
+
+.product-table .rowline {
+    display: grid;
+    grid-template-columns: minmax(120px, 1fr) 76px 76px 76px 56px minmax(104px, 150px) 52px 44px;
+    gap: 8px;
+    align-items: center;
+    min-width: 640px
+}
+
+.product-table .rowline > *,
+.product-table .rowline input.price,
+.product-table .headrow .price,
+.product-table .headrow .catcol,
+.product-table .rowline select.catcol,
+.product-table .rowline .oncol,
+.product-table .rowline .iconcol {
+    flex: none;
+    width: auto;
+    min-width: 0
+}
+
+.product-table .rowline input.price {
+    width: 100%
+}
+
+.product-table .oncol {
+    justify-self: center;
+    text-align: center
+}
+
+.product-table .headrow > span {
+    line-height: 1.2
+}
+
+.product-table .newrow > .btn {
+    grid-column: 6 / -1
+}
+
+/* ---------- login ---------- */
+.login h1 {
+    margin: 0
+}
+
+.person {
+    border-width: 1px;
+    box-shadow: 0 1px 0 rgba(16, 26, 21, .04)
+}
+
+.person:hover {
+    border-color: var(--accent-line)
+}
+
+html[data-theme="dark"] .prod.hot:hover {
+    background: #24473a
+}
+
+/* ---------- order lines: long names wrap instead of pushing the remove button out ---------- */
+.line {
+    grid-template-columns: minmax(0, 1fr) auto minmax(58px, auto) 36px;
+    gap: 8px
+}
+
+.nm span {
+    overflow-wrap: break-word
+}
+
+html[data-size="xs"] .order {
+    grid-template-columns: clamp(360px, 37%, 420px) minmax(0, 1fr)
+}
+
+html[data-size="xs"] .stepper button {
+    width: 40px;
+    height: 40px
+}
+
+html[data-size="xs"] .stepper b {
+    min-width: 22px
+}
+
+html[data-size="xs"] .line {
+    grid-template-columns: minmax(0, 1fr) auto minmax(54px, auto) 32px
+}
+
+/* ---------- payment dialog: one column normally, bill | payment side by side on short screens ---------- */
+.pay-cols, .pay-col {
+    display: contents
+}
+
+html[data-h="short"] .modal.pay {
+    width: min(880px, 96vw)
+}
+
+html[data-h="short"] .pay-cols {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    gap: 18px;
+    align-items: start
+}
+
+html[data-h="short"] .pay-col {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    min-width: 0
+}
+
+html[data-h="short"] .modal.pay .bill,
+html[data-h="short"] .modal.pay .split-bill {
+    max-height: 38vh
+}
