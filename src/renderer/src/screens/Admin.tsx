@@ -409,6 +409,20 @@ function SettingsAdmin() {
                     <input type="number" min={0} max={240} step={1} inputMode="numeric" value={s.adminIdleMin}
                            onChange={(e) => set('adminIdleMin', e.target.value)}/>
                 </label>
+                <label className="field">{t('staffMaxDiscountLabel')}
+                    <input type="number" min={0} max={100} step={1} inputMode="numeric" value={s.staffMaxDiscount}
+                           onChange={(e) => set('staffMaxDiscount', e.target.value)}/>
+                </label>
+                <label className="field">{t('lowStockAtLabel')}
+                    <input type="number" min={0} max={9999} step={1} inputMode="numeric" value={s.lowStockAt}
+                           onChange={(e) => set('lowStockAt', e.target.value)}/>
+                </label>
+                <label className="field">{t('dayStartLabel')}
+                    <select value={s.dayStartHour} onChange={(e) => set('dayStartHour', e.target.value)}>
+                        {Array.from({length: 9}, (_, h) => <option key={h} value={String(h)}>{String(h).padStart(2, '0')}:00</option>)}
+                    </select>
+                </label>
+                <p className="mute">{t('dayStartHelp')}</p>
                 <button className="btn primary" onClick={async () => {
                     if (await save()) toast(t('settingsSaved'))
                 }}>{t('saveSettings')}</button>

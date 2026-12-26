@@ -1,6 +1,7 @@
 import {useEffect, useState} from 'react'
 import {api} from '../api'
 import {useApp} from '../ctx'
+import {dayStartHourOf} from '../../../shared/day'
 import {elapsed} from '../clock'
 import {useT} from '../i18n'
 import {RangePicker} from '../ui'
@@ -18,7 +19,7 @@ export default function Reports() {
     const [inventoryPage, setInventoryPage] = useState(0)
     const [productSearch, setProductSearch] = useState('')
     const cur = settings.currency
-    const [from, to] = bounds(range)
+    const [from, to] = bounds(range, dayStartHourOf(settings.dayStartHour))
 
     const [loading, setLoading] = useState(false)
     // Only the answer for the period currently chosen is shown (a slower earlier answer is ignored).
@@ -86,6 +87,8 @@ export default function Reports() {
                             <span>{k}</span><b>{v}</b></div>)}
                     </div>
                     {r.uncosted > 0 && <p className="notice">{t('noBuyPrice', {n: r.uncosted})}</p>}
+                    {r.discounts.count > 0 && <p className="mute">{t('discountsLine', {n: r.discounts.count, amount: money(r.discounts.cents, cur)})}</p>}
+                    {r.byHour.length > 0 && <HourChart rows={r.byHour} startHour={dayStartHourOf(settings.dayStartHour)} cur={cur}/>}
                     <div className="cols">
                         <div>
                             <div className="sectionhead">
@@ -181,4 +184,43 @@ function Pager({page, total, pageSize, onChange}: { page: number; total: number;
             <button className="btn sm" disabled={page + 1 >= pages} onClick={() => onChange(page + 1)}>{t('next')}</button>
         </div>
     </div>
+}
+
+/**
+ * Sales by hour of the day, in business-day order (a café opening at 5 shows 5, 6, ... 4). One series, so no legend;
+ * every bar has a tooltip and the numbers are also in a table for screen readers.
+ */
+function HourChart({rows, startHour, cur}: { rows: Report['byHour']; startHour: number; cur: string }) {
+    const t = useT()
+    const by = new Map(rows.map((r) => [r.hour, r]))
+    // The whole business day, so days look alike and quiet hours show as gaps
+    const hours = Array.from({length: 24}, (_, i) => (i + startHour) % 24)
+    const max = Math.max(...rows.map((r) => r.cents), 1)
+    const peak = rows.reduce((a, r) => (r.cents > a.cents ? r : a), rows[0])
+    const hh = (h: number): string => String(h).padStart(2, '0') + ':00'
+    return (
+        <section className="hour-chart">
+            <h4>{t('busyHours')}</h4>
+            <div className="bars" role="img" aria-label={t('busyHours')}>
+                {hours.map((h) => {
+                    const r = by.get(h)
+                    const tip = t('hourTip', {from: hh(h), to: hh((h + 1) % 24), n: r?.orders ?? 0, amount: money(r?.cents ?? 0, cur)})
+                    return (
+                        <div key={h} className="col" tabIndex={0} aria-label={tip}>
+                            <div className="plot">
+                                {r && r === peak && <span className="peak">{money(r.cents, cur)}</span>}
+                                <div className="bar" style={{height: `${r ? Math.max(3, (r.cents / max) * 100) : 0}%`}}/>
+                            </div>
+                            <span className="tip" role="tooltip">{tip}</span>
+                            <span className="hr">{h}</span>
+                        </div>
+                    )
+                })}
+            </div>
+            <table className="sr-only">
+                <thead><tr><th>{t('hour')}</th><th>{t('orders')}</th><th>{t('revenue')}</th></tr></thead>
+                <tbody>{rows.map((r) => <tr key={r.hour}><td>{hh(r.hour)}</td><td>{r.orders}</td><td>{money(r.cents, cur)}</td></tr>)}</tbody>
+            </table>
+        </section>
+    )
 }

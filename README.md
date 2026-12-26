@@ -37,9 +37,30 @@ To try it without building: `npm run dev`.
   button and selling stops at 0. Products without stock tracking can always be sold.
 - **Most used**: the 10 best sellers of the last 30 days; filled with menu items until there is enough history.
 - **Switch employee** (top right) logs out; the next person picks their name and PIN.
+- **Notes on an item**: tap the item name on the order (Oat milk, No sugar, Takeaway, or your own text). Notes are
+  printed under the item, and a noted item stays on its own line, so "Cappuccino" and "Cappuccino, oat milk" are
+  never mixed up.
+- **Discount** (under the total): 5% to 100% with a reason (Regular guest, Birthday, On the house, ...). Staff can
+  give discounts only up to the limit the owner sets (Settings -> General; 0 = admins only). Every discount is
+  recorded with who gave it, shown on the receipt and in Reports. A split bill keeps the same discount; when two
+  tables are merged, the order you move into keeps its discount, or takes the other one's if it had none.
+- **Low stock**: when a tracked product reaches the warning level (Settings -> General, default 5) the till shows a
+  short message, and admins see the list of low products when they log in.
+
+## Cash drawer (Cash tab)
+
+- **Starting cash** at the start of the day, **Cash in** (e.g. change from the bank) and **Cash out** (e.g. milk
+  bought at the shop) with a reason. Everything is listed with the time and who did it.
+- **Count the cash**: count all cash in the drawer and enter the total. Admins see straight away what was expected
+  (starting cash + cash sales + cash in - cash out) and the difference. Staff count "blind": they never see the
+  expected amount, only the owner sees their result.
+- **End of day** (admins): revenue, cash and card, discounts, removed items, deleted orders, revenue per employee and
+  the drawer, with a warning if orders are still open. Print it on the receipt printer with Print summary.
+- **Business day** (Settings -> General): for cafés open past midnight. With 05:00, everything sold until 04:59
+  counts for the evening before: in "Today" for staff, in Reports, in the drawer and in the end-of-day summary.
 
 Admins also see Reports and Settings. Staff see Tables and Orders only, and only today's orders. Revenue per employee
-counts the person who took the payment. An admin who leaves the till alone is logged out after 5 minutes (Settings ->
+counts the person who took the payment. Reports also show discounts and sales by hour (busy and quiet times). An admin who leaves the till alone is logged out after 5 minutes (Settings ->
 General; 0 turns it off).
 
 ## Printing (Settings -> Café & printing)
@@ -145,7 +166,7 @@ General; 0 turns it off).
 
     npm install        # never runs package install scripts (see .npmrc), so no Visual Studio is needed
     npm run dev        # run the app (downloads the Electron binary the first time)
-    npm test           # core tests (orders, voids, stock, payments, PINs and lockout, migrations, CSV, restore)
+    npm test           # core tests + 30 everyday scenarios (10 guests, 10 owners, 10 employees)
     npm run typecheck
     npm run dist       # checks + Windows installer
 

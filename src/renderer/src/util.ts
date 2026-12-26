@@ -1,3 +1,5 @@
+import {businessDayStart} from '../../shared/day'
+
 export const money = (cents: number, cur = 'EUR'): string => {
     const v = (cents / 100).toFixed(2)
     return cur === 'EUR' ? `€${v}` : `${v} ${cur}`
@@ -27,13 +29,14 @@ export interface Range {
 export const ymd = (d: Date): string => `${d.getFullYear()}-${p2(d.getMonth() + 1)}-${p2(d.getDate())}`
 export const todayRange = (): Range => ({kind: 'today', from: ymd(new Date()), to: ymd(new Date())})
 
-export function bounds(r: Range): [number, number] {
-    const n = new Date()
-    const t = new Date(n.getFullYear(), n.getMonth(), n.getDate())
-    const add = (d: Date, k: number): Date => new Date(d.getFullYear(), d.getMonth(), d.getDate() + k)
+/** Start and end of a range. `hour`: the hour the business day starts (Settings), so "today" at 01:00 with a
+ *  5 o'clock start is still yesterday evening's day. */
+export function bounds(r: Range, hour = 0): [number, number] {
+    const t = new Date(businessDayStart(Date.now(), hour))
+    const add = (d: Date, k: number): Date => new Date(d.getFullYear(), d.getMonth(), d.getDate() + k, hour)
     const parse = (s: string): Date => {
         const [y, m, d] = s.split('-').map(Number);
-        return y ? new Date(y, m - 1, d) : t
+        return y ? new Date(y, m - 1, d, hour) : t
     }
     let a: Date, b: Date
     switch (r.kind) {
@@ -50,8 +53,8 @@ export function bounds(r: Range): [number, number] {
             b = add(a, 7);
             break
         case 'month':
-            a = new Date(t.getFullYear(), t.getMonth(), 1);
-            b = new Date(t.getFullYear(), t.getMonth() + 1, 1);
+            a = new Date(t.getFullYear(), t.getMonth(), 1, hour);
+            b = new Date(t.getFullYear(), t.getMonth() + 1, 1, hour);
             break
         default:
             a = parse(r.from);

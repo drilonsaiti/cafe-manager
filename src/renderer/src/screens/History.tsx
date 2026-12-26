@@ -1,6 +1,7 @@
 import {useEffect, useState} from 'react'
 import {api} from '../api'
 import {useApp} from '../ctx'
+import {dayStartHourOf} from '../../../shared/day'
 import {elapsed} from '../clock'
 import {useT} from '../i18n'
 import {Modal, RangePicker, ReceiptPreview} from '../ui'
@@ -24,7 +25,7 @@ export default function History() {
     // Only the answer for the period currently chosen is shown (a slower earlier answer is ignored).
     useEffect(() => {
         let live = true
-        const [a, b] = bounds(range)
+        const [a, b] = bounds(range, dayStartHourOf(settings.dayStartHour))
         api.listOrders(a, b).then((p) => {
             if (live) setPage(p)
         }).catch((e) => {
@@ -158,7 +159,7 @@ export default function History() {
                     try {
                         await api.deleteOrder(deleteOrder.id)
                         setDeleteOrder(null); setOpen(null)
-                        const [from, to] = bounds(range); setPage(await api.listOrders(from, to))
+                        const [from, to] = bounds(range, dayStartHourOf(settings.dayStartHour)); setPage(await api.listOrders(from, to))
                         await reloadTables()
                         toast(t('orderDeleted'))
                     } catch (e) { toast(msg(e), 'err') }

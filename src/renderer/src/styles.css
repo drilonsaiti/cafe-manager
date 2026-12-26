@@ -1908,3 +1908,316 @@ html[data-h="short"] .modal.pay .bill,
 html[data-h="short"] .modal.pay .split-bill {
     max-height: 38vh
 }
+
+/* ---------- notes and discounts on the order ---------- */
+button.nm {
+    all: unset;
+    display: grid;
+    min-width: 0;
+    cursor: pointer;
+    border-radius: 8px;
+    padding: 2px 4px;
+    margin: -2px -4px
+}
+
+button.nm:hover {
+    background: var(--hover)
+}
+
+button.nm:focus-visible {
+    outline: 3px solid var(--focus);
+    outline-offset: 2px
+}
+
+.nm .note {
+    font-style: normal;
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--accent);
+    overflow-wrap: break-word
+}
+
+.discount-lines {
+    display: grid;
+    gap: 2px;
+    margin-bottom: 6px;
+    font-size: 14px;
+    color: var(--ink2)
+}
+
+.discount-lines > div {
+    display: flex;
+    justify-content: space-between;
+    gap: 10px
+}
+
+.link-btn {
+    margin-left: 10px;
+    padding: 4px 8px;
+    border: 0;
+    border-radius: 8px;
+    background: transparent;
+    color: var(--accent);
+    font: inherit;
+    font-size: 14px;
+    font-weight: 600;
+    cursor: pointer
+}
+
+.link-btn:hover {
+    background: var(--hover-accent)
+}
+
+.chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px
+}
+
+.chip {
+    min-height: 44px;
+    padding: 0 16px;
+    border: 1px solid var(--line2);
+    border-radius: 999px;
+    background: var(--surface);
+    color: var(--ink);
+    font: inherit;
+    font-weight: 600;
+    cursor: pointer
+}
+
+.chip:hover {
+    background: var(--hover)
+}
+
+.chip.on {
+    background: var(--accent);
+    border-color: var(--accent);
+    color: #fff
+}
+
+html[data-theme="dark"] .chip.on {
+    color: #0b1410
+}
+
+.paytotal.small b {
+    font-size: 32px
+}
+
+.sr-only {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip: rect(0 0 0 0);
+    white-space: nowrap
+}
+
+/* ---------- cash drawer ---------- */
+.cash-cols {
+    align-items: start
+}
+
+.cash-cols .card {
+    display: grid;
+    gap: 12px
+}
+
+.card h4 {
+    margin: 8px 0 0
+}
+
+.drawer-figures {
+    display: grid;
+    gap: 6px
+}
+
+.drawer-figures > div {
+    display: flex;
+    justify-content: space-between;
+    align-items: baseline;
+    padding: 6px 0;
+    border-bottom: 1px solid var(--line)
+}
+
+.drawer-figures b {
+    font-size: 18px
+}
+
+.drawer-figures .expected {
+    border-bottom: 0;
+    padding-top: 10px
+}
+
+.drawer-figures .expected b {
+    font-size: 28px;
+    color: var(--accent)
+}
+
+.row3 {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 8px
+}
+
+.move-list {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: grid;
+    gap: 2px
+}
+
+.move-list li {
+    display: grid;
+    grid-template-columns: 52px minmax(0, 1fr) auto;
+    gap: 10px;
+    align-items: baseline;
+    padding: 8px 0;
+    border-bottom: 1px solid var(--line)
+}
+
+.move-list .when {
+    color: var(--mute)
+}
+
+.move-list .what small {
+    display: block;
+    color: var(--mute)
+}
+
+.move-list .amt {
+    font-weight: 700;
+    text-align: right
+}
+
+.move-list .amt.out {
+    color: var(--danger)
+}
+
+.count-result {
+    display: flex;
+    justify-content: space-between;
+    align-items: baseline;
+    gap: 10px;
+    padding: 12px 14px;
+    border-radius: var(--r-md);
+    background: var(--free-bg);
+    border: 1px solid var(--free-line);
+    color: var(--free)
+}
+
+.count-result.short {
+    background: var(--danger-bg);
+    border-color: var(--danger-line);
+    color: var(--danger)
+}
+
+.count-result.over {
+    background: var(--busy-bg);
+    border-color: var(--busy-line);
+    color: var(--busy-strong)
+}
+
+.count-result b {
+    font-size: 20px
+}
+
+.day-summary {
+    margin-top: 18px;
+    display: grid;
+    gap: 12px
+}
+
+/* ---------- sales by hour ---------- */
+.hour-chart {
+    margin: 14px 0 22px
+}
+
+.hour-chart .bars {
+    display: flex;
+    align-items: stretch;
+    gap: 6px;
+    height: 190px;
+    margin-bottom: 26px;
+    padding-top: 22px;
+    border-bottom: 1px solid var(--line2)
+}
+
+.hour-chart .col {
+    position: relative;
+    flex: 1 1 0;
+    max-width: 44px;
+    display: flex;
+    flex-direction: column;
+    outline: none
+}
+
+.hour-chart .plot {
+    position: relative;
+    flex: 1;
+    display: flex;
+    align-items: flex-end;
+    justify-content: center
+}
+
+.hour-chart .bar {
+    width: 100%;
+    max-width: 28px;
+    background: var(--accent);
+    border-radius: 4px 4px 0 0
+}
+
+.hour-chart .col:hover .bar,
+.hour-chart .col:focus-visible .bar {
+    background: var(--accent-hover)
+}
+
+.hour-chart .peak {
+    position: absolute;
+    top: -20px;
+    font-size: 12px;
+    font-weight: 700;
+    color: var(--ink2);
+    white-space: nowrap
+}
+
+.hour-chart .hr {
+    position: absolute;
+    bottom: -22px;
+    left: 0;
+    right: 0;
+    text-align: center;
+    font-size: 12px;
+    color: var(--mute)
+}
+
+.hour-chart .tip {
+    display: none;
+    position: absolute;
+    bottom: calc(100% + 4px);
+    left: 50%;
+    transform: translateX(-50%);
+    z-index: 5;
+    padding: 8px 10px;
+    border-radius: 10px;
+    background: var(--ink);
+    color: var(--surface);
+    font-size: 13px;
+    white-space: nowrap;
+    box-shadow: var(--pop)
+}
+
+.hour-chart .col:hover .tip,
+.hour-chart .col:focus-visible .tip {
+    display: block
+}
+
+.hour-chart .col:focus-visible {
+    box-shadow: 0 0 0 3px var(--focus);
+    border-radius: 6px
+}
+
+@media print {
+    .hour-chart .tip { display: none !important }
+}

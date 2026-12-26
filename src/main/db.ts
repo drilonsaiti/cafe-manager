@@ -99,7 +99,7 @@ function seed(): void {
     })
 }
 
-const SCHEMA_VERSION = 6
+const SCHEMA_VERSION = 7
 
 /**
  * Brings an older database up to date. Safe to run on every start and on existing data: it only adds what is
@@ -156,6 +156,23 @@ export function migrate(): void {
             CREATE INDEX IF NOT EXISTS idx_items_order_prod ON order_items(order_id, product_id, qty);
             DROP INDEX IF EXISTS idx_items_order;
             CREATE INDEX IF NOT EXISTS idx_voids_order ON voids(order_id);
+        `)
+        // v7: notes on order lines ("oat milk"); order discount in % (the total stays the amount actually charged,
+        // the subtotal before the discount is kept for reports); cash drawer: starting cash, cash in/out, counts.
+        addCol('order_items', 'note', 'TEXT')
+        addCol('orders', 'discount_pct', 'INTEGER NOT NULL DEFAULT 0')
+        addCol('orders', 'discount_reason', 'TEXT')
+        addCol('orders', 'discount_by', 'TEXT')
+        if (addCol('orders', 'subtotal_cents', 'INTEGER NOT NULL DEFAULT 0')) db.exec('UPDATE orders SET subtotal_cents = total_cents')
+        db.exec(`
+            CREATE TABLE IF NOT EXISTS cash_moves (
+                id INTEGER PRIMARY KEY, at INTEGER NOT NULL, employee_id INTEGER, employee_name TEXT,
+                kind TEXT NOT NULL, cents INTEGER NOT NULL, reason TEXT NOT NULL DEFAULT '');
+            CREATE INDEX IF NOT EXISTS idx_cash_moves_at ON cash_moves(at);
+            CREATE TABLE IF NOT EXISTS cash_counts (
+                id INTEGER PRIMARY KEY, at INTEGER NOT NULL, employee_id INTEGER, employee_name TEXT,
+                counted_cents INTEGER NOT NULL, expected_cents INTEGER NOT NULL, note TEXT NOT NULL DEFAULT '');
+            CREATE INDEX IF NOT EXISTS idx_cash_counts_at ON cash_counts(at);
         `)
         db.pragma(`user_version = ${SCHEMA_VERSION}`)
     })()

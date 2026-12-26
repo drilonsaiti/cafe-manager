@@ -1,7 +1,7 @@
 import {BrowserWindow} from 'electron'
 import {connect} from 'node:net'
 import {writeFile} from 'node:fs/promises'
-import type {Order, Settings} from '../shared/types'
+import type {DaySummary, Order, Settings} from '../shared/types'
 import {validPrinterTarget} from './settings'
 
 /** One receipt/ticket is described once as rows, then rendered either as HTML (Windows printer) or ESC/POS bytes. */
@@ -27,6 +27,26 @@ const LABELS = {
         receipt: 'RECEIPT',
         staff: 'Staff',
         total: 'TOTAL',
+        subtotal: 'Subtotal',
+        discount: 'Discount',
+        day: 'END OF DAY',
+        orders: 'Paid orders',
+        revenue: 'Revenue',
+        cash: 'Cash',
+        card: 'Card',
+        discounts: 'Discounts',
+        voids: 'Removed items',
+        deleted: 'Deleted paid orders',
+        open: 'Still open',
+        drawer: 'CASH DRAWER',
+        float: 'Starting cash',
+        cashIn: 'Cash in',
+        cashOut: 'Cash out',
+        expected: 'Expected',
+        counted: 'Last count',
+        diff: 'Difference',
+        byStaff: 'BY EMPLOYEE',
+        printed: 'Printed',
         /*paidBy: 'Paid by',
         cash: 'Cash',
         card: 'Card',*/
@@ -36,6 +56,26 @@ const LABELS = {
         receipt: 'LLOGARIA',
         staff: 'Punonjësi',
         total: 'TOTALI',
+        subtotal: 'Nëntotali',
+        discount: 'Zbritje',
+        day: 'MBYLLJA E DITËS',
+        orders: 'Porosi të paguara',
+        revenue: 'Të ardhurat',
+        cash: 'Para në dorë',
+        card: 'Kartë',
+        discounts: 'Zbritjet',
+        voids: 'Artikuj të hequr',
+        deleted: 'Porosi të paguara të fshira',
+        open: 'Ende të hapura',
+        drawer: 'ARKA',
+        float: 'Paratë në fillim',
+        cashIn: 'Hyrje parash',
+        cashOut: 'Dalje parash',
+        expected: 'Duhet të jenë',
+        counted: 'Numërimi i fundit',
+        diff: 'Diferenca',
+        byStaff: 'SIPAS PUNONJËSIT',
+        printed: 'Printuar',
         /*paidBy: 'Paguar me',
         cash: 'Para në dorë',
         card: 'Kartë',*/
@@ -45,6 +85,26 @@ const LABELS = {
         receipt: 'СМЕТКА',
         staff: 'Вработен',
         total: 'ВКУПНО',
+        subtotal: 'Меѓузбир',
+        discount: 'Попуст',
+        day: 'КРАЈ НА ДЕНОТ',
+        orders: 'Платени нарачки',
+        revenue: 'Приход',
+        cash: 'Готовина',
+        card: 'Картичка',
+        discounts: 'Попусти',
+        voids: 'Отстранети артикли',
+        deleted: 'Избришани платени нарачки',
+        open: 'Сè уште отворени',
+        drawer: 'КАСА',
+        float: 'Почетна готовина',
+        cashIn: 'Внесена готовина',
+        cashOut: 'Изземена готовина',
+        expected: 'Очекувано',
+        counted: 'Последно броење',
+        diff: 'Разлика',
+        byStaff: 'ПО ВРАБОТЕН',
+        printed: 'Печатено',
         /*paidBy: 'Платено со',
         cash: 'Готовина',
         card: 'Картичка',*/
@@ -68,8 +128,17 @@ export function orderRows(o: Order, s: Settings, method?: 'CASH' | 'CARD'): Row[
         {t: 'text', a: `${L.staff}: ${staff}`},
         {t: 'rule'}
     )
-    for (const i of o.items) r.push({t: 'row', a: `${i.qty} x ${i.name}`, b: money(i.qty * i.priceCents, s.currency)})
-    r.push({t: 'rule'}, {t: 'bold-row', a: L.total, b: money(o.totalCents, s.currency)})
+    for (const i of o.items) {
+        r.push({t: 'row', a: `${i.qty} x ${i.name}`, b: money(i.qty * i.priceCents, s.currency)})
+        if (i.note) r.push({t: 'text', a: `   ${i.note}`})
+    }
+    r.push({t: 'rule'})
+    if (o.discountPct > 0) {
+        r.push({t: 'row', a: L.subtotal, b: money(o.subtotalCents, s.currency)},
+            {t: 'row', a: `${L.discount} ${o.discountPct}%${o.discountReason ? ` (${o.discountReason})` : ''}`,
+                b: '-' + money(o.subtotalCents - o.totalCents, s.currency)})
+    }
+    r.push({t: 'bold-row', a: L.total, b: money(o.totalCents, s.currency)})
     if (s.footer) r.push({t: 'blank'}, {t: 'center', a: s.footer})
     return r
 }
@@ -78,9 +147,9 @@ export function orderRows(o: Order, s: Settings, method?: 'CASH' | 'CARD'): Row[
 export function sampleOrder(s: Settings): Order {
     const t = Date.now()
     const items = [
-        {id: 1, productId: 1, name: 'Espresso', priceCents: 100, qty: 2, addedAt: t, lastAddedAt: t, freshQty: 0},
-        {id: 2, productId: 2, name: 'Cappuccino', priceCents: 150, qty: 1, addedAt: t, lastAddedAt: t, freshQty: 0},
-        {id: 3, productId: 3, name: 'Coca-Cola', priceCents: 150, qty: 1, addedAt: t, lastAddedAt: t, freshQty: 0}
+        {id: 1, productId: 1, name: 'Espresso', priceCents: 100, qty: 2, note: null, addedAt: t, lastAddedAt: t, freshQty: 0},
+        {id: 2, productId: 2, name: 'Cappuccino', priceCents: 150, qty: 1, note: 'oat milk', addedAt: t, lastAddedAt: t, freshQty: 0},
+        {id: 3, productId: 3, name: 'Coca-Cola', priceCents: 150, qty: 1, note: null, addedAt: t, lastAddedAt: t, freshQty: 0}
     ]
     return {
         id: 1042,
@@ -92,9 +161,50 @@ export function sampleOrder(s: Settings): Order {
         openedAt: t - 3600e3,
         closedAt: t,
         totalCents: items.reduce((a, i) => a + i.qty * i.priceCents, 0),
+        subtotalCents: items.reduce((a, i) => a + i.qty * i.priceCents, 0),
+        discountPct: 0,
+        discountReason: null,
+        discountBy: null,
         items,
         payment: {method: 'CASH', paidAt: t, employeeName: 'John'}
     }
+}
+
+/** End-of-day summary on the receipt printer: sales, payments, discounts, voids, the cash drawer and per employee. */
+export function daySummaryRows(d: DaySummary, s: Settings): Row[] {
+    const L = labels(s)
+    const m = (c: number): string => money(c, s.currency)
+    const r = d.report, dr = d.drawer
+    const day = new Date(d.from)
+    const rows: Row[] = [
+        {t: 'title', a: s.cafeName}, {t: 'center', a: L.day},
+        {t: 'center', a: `${p2(day.getDate())}/${p2(day.getMonth() + 1)}/${day.getFullYear()}`}, {t: 'rule'},
+        {t: 'row', a: L.orders, b: String(r.orders)},
+        {t: 'bold-row', a: L.revenue, b: m(r.revenue)},
+        {t: 'row', a: L.cash, b: m(r.cash)},
+        {t: 'row', a: L.card, b: m(r.card)},
+        {t: 'row', a: `${L.discounts} (${r.discounts.count})`, b: '-' + m(r.discounts.cents)},
+        {t: 'row', a: `${L.voids} (${r.voids.count})`, b: m(r.voids.cents)}
+    ]
+    if (r.deleted.count) rows.push({t: 'row', a: `${L.deleted} (${r.deleted.count})`, b: m(r.deleted.cents)})
+    if (d.open.count) rows.push({t: 'row', a: `${L.open} (${d.open.count})`, b: m(d.open.cents)})
+    rows.push({t: 'rule'}, {t: 'center', a: L.drawer},
+        {t: 'row', a: L.float, b: m(dr.floatCents ?? 0)},
+        {t: 'row', a: L.cash, b: m(dr.cashSalesCents ?? 0)},
+        {t: 'row', a: L.cashIn, b: m(dr.cashInCents)},
+        {t: 'row', a: L.cashOut, b: '-' + m(dr.cashOutCents)},
+        {t: 'bold-row', a: L.expected, b: m(dr.expectedCents ?? 0)})
+    const last = dr.counts[0]
+    if (last) {
+        rows.push({t: 'row', a: `${L.counted} ${stamp(last.at).slice(-5)}`, b: m(last.countedCents)})
+        if (last.diffCents !== null) rows.push({t: 'bold-row', a: L.diff, b: (last.diffCents > 0 ? '+' : '') + m(last.diffCents)})
+    }
+    if (r.employees.length) {
+        rows.push({t: 'rule'}, {t: 'center', a: L.byStaff})
+        for (const e of r.employees) rows.push({t: 'row', a: `${e.name} (${e.orders})`, b: m(e.cents)})
+    }
+    rows.push({t: 'rule'}, {t: 'text', a: `${L.printed}: ${stamp(Date.now())}`}, {t: 'blank'})
+    return rows
 }
 
 export function testRows(s: Settings): Row[] {

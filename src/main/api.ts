@@ -19,7 +19,7 @@ import {
     tx
 } from './db'
 import type {PreviewData} from './print'
-import {orderRows, printRows, receiptWidth, sampleOrder, testRows} from './print'
+import {daySummaryRows, orderRows, printRows, receiptWidth, sampleOrder, testRows} from './print'
 import {historySql} from './reports'
 import {cleanSetting} from './settings'
 import {runCsv, runReport, shutdownReports} from './reportsClient'
@@ -57,6 +57,11 @@ import type {
     OrderItem,
     Product,
     Report,
+    Alerts,
+    CashCount,
+    CashMove,
+    DaySummary,
+    Drawer,
     SelfChange,
     SettingKey,
     Settings,
@@ -67,6 +72,7 @@ import type {
     Workspace
 } from '../shared/types'
 import {freshUnits, VOID_GRACE_MS} from '../shared/types'
+import {businessDayStart, dayStartHourOf, nextBusinessDay} from '../shared/day'
 
 const now = (): number => Date.now()
 const win = (): BrowserWindow | undefined => BrowserWindow.getAllWindows()[0]
@@ -86,7 +92,12 @@ const msgDlg = (o: MessageBoxOptions) => {
 const PRODUCT_COLS = 'id, category_id AS categoryId, name, price_cents AS priceCents, active'
 const ADMIN_PRODUCT_COLS = `${PRODUCT_COLS}, cost_cents AS costCents, quantity, track_stock AS trackStock`
 const ORDER_COLS = `o.id, o.table_id AS tableId, o.table_name AS tableName, o.employee_id AS employeeId,
-  o.employee_name AS employeeName, o.status, o.opened_at AS openedAt, o.closed_at AS closedAt, o.total_cents AS totalCents`
+  o.employee_name AS employeeName, o.status, o.opened_at AS openedAt, o.closed_at AS closedAt, o.total_cents AS totalCents,
+  o.subtotal_cents AS subtotalCents, o.discount_pct AS discountPct, o.discount_reason AS discountReason, o.discount_by AS discountBy`
+
+/** Order subtotal and charged total, as SQL on the `orders` row being updated (discount in %, rounded to the cent). */
+const SUBTOTAL_SQL = '(SELECT COALESCE(SUM(qty * price_cents), 0) FROM order_items WHERE order_id = orders.id)'
+const TOTAL_SQL = `${SUBTOTAL_SQL} - CAST(ROUND(${SUBTOTAL_SQL} * discount_pct / 100.0) AS INTEGER)`
 
 type ItemRow = {
     id: number;
@@ -99,6 +110,7 @@ type ItemRow = {
     added_at: number
     last_added_at: number
     fresh_qty: number
+    note: string | null
 }
 /** Units of a line added in the last VOID_GRACE_MS. Only these can be taken off without recording a void. */
 const fresh = (it: ItemRow): number => freshUnits({qty: it.qty, lastAddedAt: it.last_added_at, freshQty: it.fresh_qty}, now())
@@ -229,7 +241,7 @@ function loadOrder(id: number): Order | null {
          WHERE o.id = ?`, id)
     if (!h) return null
     const items = all<OrderItem>(
-        `SELECT id, product_id AS productId, name, price_cents AS priceCents, qty, added_at AS addedAt,
+        `SELECT id, product_id AS productId, name, price_cents AS priceCents, qty, note, added_at AS addedAt,
                 last_added_at AS lastAddedAt, fresh_qty AS freshQty
          FROM order_items WHERE order_id=? ORDER BY id`, id)
     const {pMethod, pAt, pBy, ...o} = h
@@ -237,7 +249,7 @@ function loadOrder(id: number): Order | null {
 }
 
 const touch = (orderId: number): void => {
-    run('UPDATE orders SET total_cents=(SELECT COALESCE(SUM(qty*price_cents),0) FROM order_items WHERE order_id=?) WHERE id=?', orderId, orderId)
+    run(`UPDATE orders SET subtotal_cents=${SUBTOTAL_SQL}, total_cents=${TOTAL_SQL} WHERE id=?`, orderId)
 }
 const empName = (id: number): string | null => one<{
     name: string
@@ -314,9 +326,12 @@ function visibleOrder(id: number): Order | null {
     return o
 }
 
-const startOfToday = (): number => {
-    const d = new Date();
-    return new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime()
+/** Start of the current business day (Settings → General → day start hour). */
+const startOfToday = (): number => businessDayStart(now(), dayStartHourOf(getSettings().dayStartHour))
+const businessDay = (): [number, number] => {
+    const h = dayStartHourOf(getSettings().dayStartHour)
+    const a = businessDayStart(now(), h)
+    return [a, nextBusinessDay(a, h)]
 }
 
 export const api = {
@@ -599,6 +614,7 @@ export const api = {
                          WHERE i.order_id = ?
                            AND i.product_id = p.id
                            AND i.price_cents = p.price_cents
+                           AND i.note IS NULL
                          ORDER BY i.id DESC LIMIT 1) AS item_id
                  FROM products p
                  WHERE p.id = ?
@@ -655,6 +671,103 @@ export const api = {
         })
     },
 
+    /** Note on a line ("oat milk", "no sugar"); empty removes it. Shown on the order and printed on the receipt. */
+    setItemNote(itemId: number, note: string | null): Order | null {
+        me()
+        int(itemId, 'item')
+        const clean = note === null || note === undefined || (typeof note === 'string' && !note.trim()) ? null : text(note, 'Note', 60)
+        return tx(() => {
+            const it = getItem(itemId)
+            run('UPDATE order_items SET note=? WHERE id=?', clean, itemId)
+            return loadOrder(it.order_id)
+        })
+    },
+
+    /**
+     * Discount in % on the whole order, with a reason ("staff", "regular", "birthday"). Staff may give up to
+     * Settings → staff discount limit; admins any. Every change is written to the audit log; 0 removes it.
+     */
+    setDiscount(orderId: number, pct: number, reason?: string): Order | null {
+        const user = me()
+        int(orderId, 'order')
+        int(pct, 'discount', 0, 100)
+        const why = pct > 0 ? text(reason, 'Reason', 40) : null
+        const limit = Number(getSettings().staffMaxDiscount) || 0
+        if (!user.isAdmin && pct > limit)
+            throw new Error(limit ? `Staff can give at most ${limit}% discount` : 'Only an admin can give a discount')
+        return tx(() => {
+            assertOpen(orderId)
+            const before = one<{ table_name: string; discount_pct: number }>(
+                'SELECT table_name, discount_pct FROM orders WHERE id=?', orderId)!
+            run('UPDATE orders SET discount_pct=?, discount_reason=?, discount_by=? WHERE id=?', pct, why, pct ? user.name : null, orderId)
+            touch(orderId)
+            const o = loadOrder(orderId)!
+            if (pct !== before.discount_pct)
+                audit('discount', `#${orderId} ${before.table_name}: ${before.discount_pct}% -> ${pct}%${why ? ` (${why})` : ''}`, o.subtotalCents - o.totalCents)
+            return o
+        })
+    },
+
+    /** Things an admin should know about now (shown after login and in Reports). */
+    getAlerts(): Alerts {
+        const at = Number(getSettings().lowStockAt) || 0
+        return {
+            lowStock: at > 0
+                ? all<{ name: string; quantity: number }>(
+                    'SELECT name, quantity FROM products WHERE track_stock=1 AND active=1 AND quantity<=? ORDER BY quantity, name', at)
+                : []
+        }
+    },
+
+    // ---------- cash drawer (current business day) ----------
+    getDrawer: (): Drawer => drawer(),
+
+    /** Cash in the drawer when the day starts. Can be corrected: the latest entry of the day counts. */
+    setFloat(cents: number): Drawer {
+        int(cents, 'amount', 0, 10_000_000)
+        cashMove('float', cents, '')
+        return drawer()
+    },
+
+    /** Cash put into (change from the bank) or taken out of the drawer (milk bought from the till), with a reason. */
+    addCashMove(kind: 'in' | 'out', cents: number, reason: string): Drawer {
+        if (kind !== 'in' && kind !== 'out') throw new Error('Invalid entry')
+        int(cents, 'amount', 1, 10_000_000)
+        cashMove(kind, cents, text(reason, 'Reason', 60))
+        return drawer()
+    },
+
+    /**
+     * Records counted cash. What was expected is stored with it, but only admins see it (and the difference):
+     * staff count "blind", so nobody can simply type the expected amount.
+     */
+    countCash(countedCents: number, note?: string): { expectedCents: number | null; diffCents: number | null } {
+        const u = me()
+        int(countedCents, 'amount', 0, 100_000_000)
+        const memo = note === undefined || note === null || (typeof note === 'string' && !note.trim()) ? '' : text(note, 'Note', 80)
+        const expected = expectedCash()
+        run('INSERT INTO cash_counts(at, employee_id, employee_name, counted_cents, expected_cents, note) VALUES (?,?,?,?,?,?)',
+            now(), u.id, u.name, countedCents, expected, memo)
+        return u.isAdmin ? {expectedCents: expected, diffCents: countedCents - expected} : {expectedCents: null, diffCents: null}
+    },
+
+    /** End-of-day summary of the current business day: sales, payments, discounts, voids, drawer, open tables. */
+    async daySummary(): Promise<DaySummary> {
+        adminUser()
+        return summary()
+    },
+
+    async printDaySummary(): Promise<{ ok: boolean; error?: string }> {
+        adminUser()
+        try {
+            const s = getSettings()
+            await printRows(daySummaryRows(await summary(), s), s)
+            return {ok: true}
+        } catch (e) {
+            return {ok: false, error: (e as Error).message}
+        }
+    },
+
     removeItem(itemId: number): Order | null {
         const employeeId = me().id
         int(itemId, 'item')
@@ -681,8 +794,8 @@ export const api = {
                 return {tableId: to.id, tableName: to.name, merged: false}
             }
             for (const it of all<ItemRow>('SELECT * FROM order_items WHERE order_id=?', orderId)) {
-                const same = one<ItemRow>('SELECT * FROM order_items WHERE order_id=? AND product_id IS ? AND price_cents=?',
-                    other.id, it.product_id, it.price_cents)
+                const same = one<ItemRow>('SELECT * FROM order_items WHERE order_id=? AND product_id IS ? AND price_cents=? AND note IS ?',
+                    other.id, it.product_id, it.price_cents, it.note)
                 if (same) {
                     // keep the "recently added" units of both lines, so neither becomes a void by merging
                     const f = fresh(it) + fresh(same)
@@ -692,6 +805,10 @@ export const api = {
                 } else run('UPDATE order_items SET order_id=? WHERE id=?', other.id, it.id)
             }
             run('UPDATE voids SET order_id=? WHERE order_id=?', other.id, orderId)
+            // the merged order keeps its own discount; if it has none it takes the moved order's
+            run(`UPDATE orders SET discount_pct=src.discount_pct, discount_reason=src.discount_reason, discount_by=src.discount_by
+                 FROM (SELECT discount_pct, discount_reason, discount_by FROM orders WHERE id=?) AS src
+                 WHERE orders.id=? AND orders.discount_pct=0 AND src.discount_pct>0`, orderId, other.id)
             // the merged order has been at the table since the earlier of the two
             run('UPDATE orders SET opened_at=MIN(opened_at, (SELECT opened_at FROM orders WHERE id=?)) WHERE id=?', orderId, other.id)
             run('DELETE FROM orders WHERE id=?', orderId)
@@ -711,10 +828,11 @@ export const api = {
                 `UPDATE orders
                  SET status='PAID',
                      closed_at=?,
-                     total_cents=(SELECT COALESCE(SUM(qty * price_cents), 0) FROM order_items WHERE order_id = ?)
+                     subtotal_cents=${SUBTOTAL_SQL},
+                     total_cents=${TOTAL_SQL}
                  WHERE id = ?
                    AND status = 'OPEN'
-                   AND EXISTS (SELECT 1 FROM order_items WHERE order_id = ?) RETURNING total_cents AS c`, t, orderId, orderId, orderId)
+                   AND EXISTS (SELECT 1 FROM order_items WHERE order_id = ?) RETURNING total_cents AS c`, t, orderId, orderId)
             if (!r) {
                 assertOpen(orderId)
                 throw new Error('The order is empty')
@@ -756,20 +874,23 @@ export const api = {
                 const paid = api.payOrder(orderId, method)
                 return {paid, rest: paid}
             }
-            const o = one<{ table_id: number; table_name: string; employee_id: number | null; employee_name: string | null; opened_at: number }>(
-                'SELECT table_id, table_name, employee_id, employee_name, opened_at FROM orders WHERE id=?', orderId)!
+            const o = one<{ table_id: number; table_name: string; employee_id: number | null; employee_name: string | null; opened_at: number
+                discount_pct: number; discount_reason: string | null; discount_by: string | null }>(
+                'SELECT table_id, table_name, employee_id, employee_name, opened_at, discount_pct, discount_reason, discount_by FROM orders WHERE id=?', orderId)!
             const t = now()
-            // inserted as PAID right away, so it never clashes with the table's one open order
-            const newId = Number(run(`INSERT INTO orders(table_id, table_name, employee_id, employee_name, status, opened_at, closed_at)
-                                      VALUES (?,?,?,?, 'PAID', ?, ?)`,
-                o.table_id, o.table_name, o.employee_id, o.employee_name, o.opened_at, t).lastInsertRowid)
+            // inserted as PAID right away, so it never clashes with the table's one open order; same discount as the bill
+            const newId = Number(run(`INSERT INTO orders(table_id, table_name, employee_id, employee_name, status, opened_at, closed_at,
+                                                         discount_pct, discount_reason, discount_by)
+                                      VALUES (?,?,?,?, 'PAID', ?, ?, ?, ?, ?)`,
+                o.table_id, o.table_name, o.employee_id, o.employee_name, o.opened_at, t,
+                o.discount_pct, o.discount_reason, o.discount_by).lastInsertRowid)
             for (const [id, q] of want) {
                 const it = items.find((i) => i.id === id)!
                 if (q === it.qty) run('UPDATE order_items SET order_id=? WHERE id=?', newId, id)
                 else {
                     run('UPDATE order_items SET qty=qty-?, fresh_qty=MIN(fresh_qty, qty-?) WHERE id=?', q, q, id)
-                    run(`INSERT INTO order_items(order_id, product_id, name, price_cents, cost_cents, qty, added_at, last_added_at, fresh_qty)
-                         VALUES (?,?,?,?,?,?,?,?,0)`, newId, it.product_id, it.name, it.price_cents, it.cost_cents, q, it.added_at, it.last_added_at)
+                    run(`INSERT INTO order_items(order_id, product_id, name, price_cents, cost_cents, qty, added_at, last_added_at, fresh_qty, note)
+                         VALUES (?,?,?,?,?,?,?,?,0,?)`, newId, it.product_id, it.name, it.price_cents, it.cost_cents, q, it.added_at, it.last_added_at, it.note)
                 }
             }
             touch(newId)
@@ -963,6 +1084,54 @@ export function checkBackupFile(file: string): void {
         throw new Error('This file is not a valid Café Manager backup')
     }
 }
+
+// ---------- cash drawer helpers ----------
+function cashMove(kind: 'float' | 'in' | 'out', cents: number, reason: string): void {
+    const u = me()
+    run('INSERT INTO cash_moves(at, employee_id, employee_name, kind, cents, reason) VALUES (?,?,?,?,?,?)',
+        now(), u.id, u.name, kind, cents, reason)
+}
+
+function drawerNumbers(from: number, to: number): { float: number | null; cin: number; cout: number; sales: number } {
+    const float = one<{ cents: number }>("SELECT cents FROM cash_moves WHERE kind='float' AND at>=? AND at<? ORDER BY at DESC, id DESC LIMIT 1", from, to)?.cents ?? null
+    const m = one<{ cin: number; cout: number }>(`SELECT COALESCE(SUM(CASE WHEN kind='in' THEN cents END),0) cin,
+                                                         COALESCE(SUM(CASE WHEN kind='out' THEN cents END),0) cout
+                                                  FROM cash_moves WHERE at>=? AND at<?`, from, to)!
+    const sales = one<{ c: number }>("SELECT COALESCE(SUM(amount_cents),0) c FROM payments WHERE method='CASH' AND paid_at>=? AND paid_at<?", from, to)!.c
+    return {float, cin: m.cin, cout: m.cout, sales}
+}
+
+function expectedCash(): number {
+    const [a, b] = businessDay()
+    const n = drawerNumbers(a, b)
+    return (n.float ?? 0) + n.sales + n.cin - n.cout
+}
+
+function drawer(): Drawer {
+    const u = me()
+    const [from, to] = businessDay()
+    const n = drawerNumbers(from, to)
+    const moves = all<CashMove>(`SELECT id, at, employee_name AS employeeName, kind, cents, reason
+                                 FROM cash_moves WHERE at>=? AND at<? ORDER BY at DESC, id DESC`, from, to)
+    const counts = all<CashCount>(`SELECT id, at, employee_name AS employeeName, counted_cents AS countedCents,
+                                          expected_cents AS expectedCents, counted_cents - expected_cents AS diffCents, note
+                                   FROM cash_counts WHERE at>=? AND at<? ${u.isAdmin ? '' : 'AND employee_id=?'}
+                                   ORDER BY at DESC, id DESC`, ...(u.isAdmin ? [from, to] : [from, to, u.id]))
+    if (!u.isAdmin) for (const c of counts) c.expectedCents = c.diffCents = null
+    return {
+        from, to, floatCents: n.float, cashInCents: n.cin, cashOutCents: n.cout, moves, counts,
+        cashSalesCents: u.isAdmin ? n.sales : null,
+        expectedCents: u.isAdmin ? (n.float ?? 0) + n.sales + n.cin - n.cout : null
+    }
+}
+
+async function summary(): Promise<DaySummary> {
+    const [from, to] = businessDay()
+    const report = await runReport(from, to)
+    const open = one<{ n: number; c: number }>("SELECT COUNT(*) n, COALESCE(SUM(total_cents),0) c FROM orders WHERE status='OPEN'")!
+    return {from, to, report, drawer: drawer(), open: {count: open.n, cents: open.c}}
+}
+
 
 function checkMethod(method: unknown): asserts method is 'CASH' | 'CARD' {
     if (method !== 'CASH' && method !== 'CARD') throw new Error('Choose cash or card')

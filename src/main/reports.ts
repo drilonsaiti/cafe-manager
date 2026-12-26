@@ -8,7 +8,8 @@ import type {HistoryRow, Report} from '../shared/types'
  */
 
 const HISTORY_COLS = `o.id, o.table_name AS tableName, o.employee_name AS employeeName, p.employee_name AS paidBy,
-  o.opened_at AS openedAt, o.closed_at AS closedAt, o.total_cents AS totalCents, p.method`
+  o.opened_at AS openedAt, o.closed_at AS closedAt, o.total_cents AS totalCents, p.method,
+  o.subtotal_cents AS subtotalCents, o.discount_pct AS discountPct`
 const PROFIT_COL = `o.total_cents - (SELECT COALESCE(SUM(i.qty*i.cost_cents),0) FROM order_items i WHERE i.order_id=o.id)`
 export const historySql = (admin: boolean, order: 'ASC' | 'DESC' = 'DESC'): string =>
     `SELECT ${HISTORY_COLS}, ${admin ? PROFIT_COL : 'NULL'} AS profitCents
@@ -46,6 +47,11 @@ export function buildReport(db: Database.Database, from: number, to: number): Re
             .get(from, to) as { n: number; c: number }
         const del = db.prepare(`SELECT COUNT(*) n, COALESCE(SUM(cents),0) c FROM audit_log
                                 WHERE action='paid-order-deleted' AND at>=? AND at<?`).get(from, to) as { n: number; c: number }
+        const disc = db.prepare(`SELECT COUNT(*) n, COALESCE(SUM(o.subtotal_cents - o.total_cents),0) c FROM orders o
+                                 WHERE ${W} AND o.discount_pct > 0`).get(from, to) as { n: number; c: number }
+        const byHour = db.prepare(`SELECT CAST(strftime('%H', o.closed_at / 1000, 'unixepoch', 'localtime') AS INTEGER) hour,
+                                          COUNT(*) orders, SUM(o.total_cents) cents
+                                   FROM orders o WHERE ${W} GROUP BY 1 ORDER BY 1`).all(from, to) as { hour: number; orders: number; cents: number }[]
         let orders = 0, revenue = 0, cash = 0, card = 0
         const byEmp = new Map<string, { orders: number; cents: number }>()
         for (const r of pay) {
@@ -66,6 +72,8 @@ export function buildReport(db: Database.Database, from: number, to: number): Re
             employees: [...byEmp].map(([name, e]) => ({name, ...e})).sort((a, b) => b.cents - a.cents),
             voids: {count: v.n, cents: v.c},
             deleted: {count: del.n, cents: del.c},
+            discounts: {count: disc.n, cents: disc.c},
+            byHour,
             // only products whose stock is tracked have a meaningful quantity
             inventory: db.prepare('SELECT name, quantity FROM products WHERE track_stock=1 ORDER BY sort, name').all() as { name: string; quantity: number }[]
         }
@@ -103,7 +111,7 @@ export function writeCsv(db: Database.Database, from: number, to: number, file: 
     const fd = openSync(file, 'w')
     let n = 0
     try {
-        writeSync(fd, '\ufeff' + ['Order', 'Date', 'Opened', 'Paid', 'Minutes at table', 'Table', 'Opened by', 'Paid by', 'Method', 'Total', 'Cost', 'Profit']
+        writeSync(fd, '\ufeff' + ['Order', 'Date', 'Opened', 'Paid', 'Minutes at table', 'Table', 'Opened by', 'Paid by', 'Method', 'Total', 'Cost', 'Profit', 'Discount %', 'Discount']
             .map(csvCell).join(';') + '\r\n')
         let batch: string[] = []
         for (const o of db.prepare(historySql(true, 'ASC')).iterate(from, to, -1) as Iterable<HistoryRow>) {
@@ -111,7 +119,8 @@ export function writeCsv(db: Database.Database, from: number, to: number, file: 
             batch.push([
                 o.id, dateOf(o.closedAt), timeOf(o.openedAt), timeOf(o.closedAt), Math.round((o.closedAt - o.openedAt) / 60000),
                 o.tableName, o.employeeName ?? '', o.paidBy ?? '', o.method,
-                amount(o.totalCents), amount(o.totalCents - profit), amount(profit)
+                amount(o.totalCents), amount(o.totalCents - profit), amount(profit),
+                o.discountPct ?? 0, amount((o.subtotalCents ?? o.totalCents) - o.totalCents)
             ].map(csvCell).join(';'))
             n++
             if (batch.length >= 1000) {

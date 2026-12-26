@@ -8,5 +8,7 @@ export const CHANNELS = [
     'saveProduct', 'deleteProduct', 'deleteCategory', 'getTableOrder', 'getStock', 'getTableWorkspace', 'getOrder',
     'addItem', 'changeQty', 'removeItem', 'moveOrder', 'payOrder', 'payItems', 'printOrder', 'previewReceipt',
     'previewSample', 'testPrint', 'listPrinters', 'listOrders', 'resetBusinessData', 'report', 'exportCsv',
-    'getSettings', 'saveSettings', 'backupNow', 'restoreBackup'
+    'getSettings', 'saveSettings', 'backupNow', 'restoreBackup',
+    'setItemNote', 'setDiscount', 'getAlerts', 'getDrawer', 'setFloat', 'addCashMove', 'countCash', 'daySummary',
+    'printDaySummary'
 ] as const

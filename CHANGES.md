@@ -1,3 +1,19 @@
+# New features
+
+- **Item notes**: Oat milk, No sugar, Takeaway or free text, on screen and on the printed order. A noted item stays
+  on its own line.
+- **Discounts** per order (5-100%) with a reason and who gave it. Owner sets the staff limit (default: admins
+  only). Shown on receipts, in Reports and in the CSV export (two new columns at the end). Split bills keep it;
+  merged tables keep the target's discount, or take the moved one's.
+- **Cash drawer** (new Cash tab): starting cash, cash in/out with reasons, cash counts with expected and difference
+  for admins and blind counts for staff.
+- **End of day** summary for admins, on screen and printed on the receipt printer.
+- **Low stock warnings** on the till and when an admin logs in (level in Settings -> General, 0 = off).
+- **Business day start hour** for cafés open past midnight (staff "today", reports, drawer, summary).
+- **Sales by hour** chart and a discount line in Reports.
+- Database version 7 (adds the new columns and the cash tables; existing data is kept, migration runs once).
+- 30 new scenario tests (10 guests, 10 owners, 10 employees); 68 tests in total.
+
 # Install fix
 
 - `.npmrc` with `ignore-scripts=true`: `npm install` no longer tries to compile better-sqlite3 (npm 11 does that

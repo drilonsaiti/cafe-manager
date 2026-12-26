@@ -63,7 +63,8 @@ const PIN_SETUP = new Set(['setOwnPin'])
 const ADMIN = new Set([
     'saveEmployee', 'saveTable', 'moveTable', 'deleteTable', 'saveCategory', 'saveProduct', 'deleteProduct', 'deleteCategory',
     'listProducts', 'listCategories', 'previewSample', 'resetBusinessData',
-    'report', 'exportCsv', 'saveSettings', 'backupNow', 'restoreBackup', 'testPrint', 'listPrinters'
+    'report', 'exportCsv', 'saveSettings', 'backupNow', 'restoreBackup', 'testPrint', 'listPrinters',
+    'daySummary', 'printDaySummary', 'getAlerts'
 ])
 
 export function authorize(channel: string, at = Date.now()): void {

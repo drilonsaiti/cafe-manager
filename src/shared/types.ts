@@ -1,6 +1,9 @@
 /** An item that was added more than this long ago counts as served: removing it is recorded as a void. */
 export const VOID_GRACE_MS = 120_000
 
+/** Amount charged for a subtotal with a discount in %, rounded to the cent like the core does. */
+export const applyDiscount = (subtotal: number, pct: number): number => subtotal - Math.round((subtotal * pct) / 100)
+
 /** How many units of a line can still be taken off without a void: those added in the last VOID_GRACE_MS. */
 export const freshUnits = (it: { qty: number; lastAddedAt: number; freshQty: number }, now = Date.now()): number =>
     now - it.lastAddedAt <= VOID_GRACE_MS ? Math.max(0, Math.min(it.freshQty, it.qty)) : 0
@@ -59,6 +62,8 @@ export interface OrderItem {
     name: string;
     priceCents: number;
     qty: number;
+    /** e.g. "oat milk"; a line with a note never gets units of the same product added to it */
+    note: string | null
     /** when the line was created */
     addedAt: number
     /** when units were last added to the line, and how many in a row (see freshUnits) */
@@ -75,7 +80,13 @@ export interface Order {
     status: 'OPEN' | 'PAID' | 'CANCELLED'
     openedAt: number;
     closedAt: number | null;
+    /** amount charged: subtotal minus the discount */
     totalCents: number
+    /** sum of the lines before the discount */
+    subtotalCents: number
+    discountPct: number
+    discountReason: string | null
+    discountBy: string | null
     items: OrderItem[]
     payment: { method: 'CASH' | 'CARD'; paidAt: number; employeeName: string | null } | null
     /** Buy-price total of the lines. Only filled in for admins. */
@@ -84,6 +95,8 @@ export interface Order {
 
 export interface HistoryRow {
     id: number;
+    subtotalCents?: number
+    discountPct?: number
     tableName: string;
     employeeName: string | null;
     paidBy: string | null
@@ -98,6 +111,7 @@ export interface HistoryRow {
 export type SettingKey =
     | 'cafeName' | 'address' | 'currency' | 'footer' | 'language' | 'layout' | 'cardEnabled'
     | 'printMode' | 'printerName' | 'silentPrint' | 'escposTarget' | 'paperChars' | 'keyboardShortcuts' | 'adminIdleMin' | 'uiScale'
+    | 'staffMaxDiscount' | 'lowStockAt' | 'dayStartHour'
 export type Settings = Record<SettingKey, string>
 
 export interface Report {
@@ -119,6 +133,10 @@ export interface Report {
     voids: { count: number; cents: number }
     /** paid orders an admin deleted in this period (recorded in the audit log) */
     deleted: { count: number; cents: number }
+    /** paid orders with a discount, and how much was taken off */
+    discounts: { count: number; cents: number }
+    /** paid orders and revenue per hour of the day (local time), only hours with sales */
+    byHour: { hour: number; orders: number; cents: number }[]
 }
 
 export interface MenuData {
@@ -168,4 +186,54 @@ export interface MoveResult {
     tableId: number;
     tableName: string;
     merged: boolean
+}
+
+// ---------- cash drawer ----------
+export interface CashMove {
+    id: number
+    at: number
+    employeeName: string | null
+    /** float = starting cash for the day (the latest one counts); in/out = cash put in or taken out */
+    kind: 'float' | 'in' | 'out'
+    cents: number
+    reason: string
+}
+
+export interface CashCount {
+    id: number
+    at: number
+    employeeName: string | null
+    countedCents: number
+    /** what should have been in the drawer at that moment; null for staff (they count blind) */
+    expectedCents: number | null
+    diffCents: number | null
+    note: string
+}
+
+export interface Drawer {
+    /** business day shown */
+    from: number
+    to: number
+    floatCents: number | null
+    cashInCents: number
+    cashOutCents: number
+    moves: CashMove[]
+    counts: CashCount[]
+    /** admins only (staff count without seeing what is expected) */
+    cashSalesCents: number | null
+    expectedCents: number | null
+}
+
+export interface DaySummary {
+    from: number
+    to: number
+    report: Report
+    drawer: Drawer
+    /** orders still open right now */
+    open: { count: number; cents: number }
+}
+
+export interface Alerts {
+    /** tracked products at or below Settings → low stock level */
+    lowStock: { name: string; quantity: number }[]
 }

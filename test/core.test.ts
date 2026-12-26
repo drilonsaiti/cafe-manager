@@ -75,7 +75,7 @@ const qty = (name: string): number => dbm.one<{ quantity: number }>('SELECT quan
 
 describe('database upgrade', () => {
     it('creates the current schema on a new database and can run again', () => {
-        expect(dbm.db.pragma('user_version', {simple: true})).toBe(6)
+        expect(dbm.db.pragma('user_version', {simple: true})).toBe(7)
         expect(() => dbm.migrate()).not.toThrow()
     })
 
@@ -83,7 +83,7 @@ describe('database upgrade', () => {
         dbm.db.pragma('user_version = 3')
         dbm.db.exec('DROP TABLE audit_log; DROP TABLE login_fails')
         expect(() => dbm.migrate()).not.toThrow()
-        expect(dbm.db.pragma('user_version', {simple: true})).toBe(6)
+        expect(dbm.db.pragma('user_version', {simple: true})).toBe(7)
         expect(dbm.one("SELECT 1 FROM sqlite_master WHERE name='audit_log'")).toBeTruthy()
     })
 
@@ -308,7 +308,8 @@ describe('CSV export', () => {
         const out = join(dataDir, 'export.csv')
         expect(writeCsv(dbm.db, T0 - 864e5, T0 + 864e5, out)).toBe(1)
         const line = readFileSync(out, 'utf8').trim().split('\r\n')[1].split(';')
-        expect(line.slice(-3)).toEqual(['1', '1,50', '-0,50'])
+        expect(line.slice(9, 12)).toEqual(['1', '1,50', '-0,50']) // total, cost, profit: same columns as before
+        expect(line.slice(12)).toEqual(['0', '0']) // discount % and amount, added at the end
     })
 })
 

@@ -9,14 +9,14 @@ import {firstCategory, getMenu, menuVersion, setMenu} from '../menuCache'
 import {Confirm, Modal, ReceiptPreview} from '../ui'
 import {money, msg, toCents} from '../util'
 import type {MoveResult, Order, OrderItem, Product, StockList, TableRef, TableRow} from '../../../shared/types'
-import {freshUnits} from '../../../shared/types'
+import {applyDiscount, freshUnits} from '../../../shared/types'
 import type {PreviewData} from '../../../main/print'
 
 type VoidAsk = { item: OrderItem; mode: 'dec' | 'remove' }
 
 const sameItem = (a: OrderItem, b: OrderItem): boolean =>
     a.id === b.id && a.qty === b.qty && a.addedAt === b.addedAt && a.priceCents === b.priceCents && a.name === b.name &&
-    a.lastAddedAt === b.lastAddedAt && a.freshQty === b.freshQty
+    a.lastAddedAt === b.lastAddedAt && a.freshQty === b.freshQty && a.note === b.note
 
 /** Product id -> quantity left, only for products that track stock. */
 type Stock = ReadonlyMap<number, number>
@@ -40,22 +40,32 @@ function reconcile(prev: Order | null, next: Order | null): Order | null {
     if (!prev || !next) return next
     const items = next.items.map((n) => prev.items.find((p) => sameItem(p, n)) ?? n)
     const same = items.length === prev.items.length && items.every((it, i) => it === prev.items[i]) &&
-        prev.id === next.id && prev.totalCents === next.totalCents && prev.status === next.status && prev.employeeName === next.employeeName
+        prev.id === next.id && prev.totalCents === next.totalCents && prev.status === next.status && prev.employeeName === next.employeeName &&
+        prev.discountPct === next.discountPct && prev.discountReason === next.discountReason
     return same ? prev : {...next, items}
 }
 
 const LINE_LABELS = {less: '−', more: '+', remove: '×'} // screen-reader prefixes, module-level so the memoised lines stay stable
 
-const Line = memo(function Line({it, cur, onInc, onDec, onRemove}: {
-    it: OrderItem; cur: string
+/** Order total with the discount applied, the same way the core computes it. */
+const withTotals = (o: Order, items: OrderItem[]): Order => {
+    const sub = items.reduce((a, i) => a + i.qty * i.priceCents, 0)
+    return {...o, items, subtotalCents: sub, totalCents: applyDiscount(sub, o.discountPct)}
+}
+
+const Line = memo(function Line({it, cur, noteLabel, onInc, onDec, onRemove, onNote}: {
+    it: OrderItem; cur: string; noteLabel: string
     onInc: (it: OrderItem) => void; onDec: (it: OrderItem) => void; onRemove: (it: OrderItem) => void
+    onNote: (it: OrderItem) => void
 }) {
     return (
         <div className="line">
-            <div className="nm">
+            {/* tap the name to add a note ("oat milk") */}
+            <button className="nm" disabled={it.id < 0} aria-label={`${noteLabel}: ${it.name}`} onClick={() => onNote(it)}>
                 <span>{it.name}</span>
+                {it.note && <em className="note">{it.note}</em>}
                 <small>{money(it.priceCents, cur)}</small>
-            </div>
+            </button>
             <div className="stepper">
                 <button aria-label={`${LINE_LABELS.less} ${it.name}`} disabled={it.id < 0} onClick={() => onDec(it)}>
                     <IconMinus size={18}/></button>
@@ -124,6 +134,9 @@ export default function OrderScreen({table, mode, onBack, onMoved, onOrder}: {
     const [modal, setModal] = useState<null | 'pay' | 'move'>(null)
     const [deleteAsk, setDeleteAsk] = useState(false)
     const [moreOpen, setMoreOpen] = useState(false)
+    const [noteFor, setNoteFor] = useState<OrderItem | null>(null)
+    const [discountOpen, setDiscountOpen] = useState(false)
+    const openNote = useCallback((it: OrderItem) => setNoteFor(it), [])
     const [ask, setAsk] = useState<VoidAsk | null>(null)
     const orderRef = useRef<Order | null>(null) // the latest order, readable synchronously by optimistic updates
     const pending = useRef(0)
@@ -205,6 +218,14 @@ export default function OrderScreen({table, mode, onBack, onMoved, onOrder}: {
         release()
     }, [apply, release, table.id, toast, setStock])
 
+    // A tracked product reaching the low-stock level (Settings) is announced once, when it crosses it.
+    const lowAt = Number(settings.lowStockAt) || 0
+    const warnLow = useCallback((name: string, before: number | undefined): void => {
+        if (before === undefined || !lowAt) return
+        const after = before - 1
+        if (after <= lowAt && before > lowAt) toast(t('lowStockToast', {name, n: after}))
+    }, [lowAt, toast, t])
+
     const add = useCallback((p: Product): void => {
         const left = stockRef.current.get(p.id)
         if (left !== undefined && left <= 0) {
@@ -214,9 +235,11 @@ export default function OrderScreen({table, mode, onBack, onMoved, onOrder}: {
         void mutate((o) => {
             const base: Order = o ?? {
                 id: -1, tableId: table.id, tableName: table.name, employeeId: user.id, employeeName: user.name,
-                status: 'OPEN', openedAt: Date.now(), closedAt: null, totalCents: 0, items: [], payment: null
+                status: 'OPEN', openedAt: Date.now(), closedAt: null, totalCents: 0, subtotalCents: 0,
+                discountPct: 0, discountReason: null, discountBy: null, items: [], payment: null
             }
-            const i = base.items.findIndex((x) => x.productId === p.id && x.priceCents === p.priceCents)
+            // like the core: never onto a line that has a note
+            const i = base.items.findIndex((x) => x.productId === p.id && x.priceCents === p.priceCents && !x.note)
             const now = Date.now()
             const items = i >= 0
                 ? base.items.map((x, k) => (k === i ? plusOne(x) : x))
@@ -226,13 +249,15 @@ export default function OrderScreen({table, mode, onBack, onMoved, onOrder}: {
                     name: p.name,
                     priceCents: p.priceCents,
                     qty: 1,
+                    note: null,
                     addedAt: now,
                     lastAddedAt: now,
                     freshQty: 1
                 }]
-            return {...base, items, totalCents: base.totalCents + p.priceCents}
+            return withTotals(base, items)
         }, () => api.addItem(table.id, p.id), [p.id, -1])
-    }, [mutate, table.id, table.name, user.id, user.name, toast, t])
+        warnLow(p.name, left)
+    }, [mutate, table.id, table.name, user.id, user.name, toast, t, warnLow])
 
     const inc = useCallback((it: OrderItem): void => {
         const left = it.productId === null ? undefined : stockRef.current.get(it.productId)
@@ -240,13 +265,10 @@ export default function OrderScreen({table, mode, onBack, onMoved, onOrder}: {
             toast(t('errOutOfStock'), 'err')
             return
         }
-        void mutate((o) => o && {
-                ...o,
-                items: o.items.map((x) => (x.id === it.id ? plusOne(x) : x)),
-                totalCents: o.totalCents + it.priceCents
-            },
+        void mutate((o) => o && withTotals(o, o.items.map((x) => (x.id === it.id ? plusOne(x) : x))),
             () => api.changeQty(it.id, 1), [it.productId, -1])
-    }, [mutate, toast, t])
+        warnLow(it.name, left)
+    }, [mutate, toast, t, warnLow])
     // Only units added in the last minutes go without asking; anything served is a void and needs a confirmation.
     const dec = useCallback((it: OrderItem): void => {
         if (freshUnits(it) === 0) setAsk({item: it, mode: 'dec'})
@@ -302,12 +324,25 @@ export default function OrderScreen({table, mode, onBack, onMoved, onOrder}: {
                 <div className="lines">
                     {loaded && !order && <div className="empty">{t('tapToStart')}</div>}
                     {order?.items.map((it) => (
-                        <Line key={it.id} it={it} cur={cur} onInc={inc} onDec={dec} onRemove={remove}/>
+                        <Line key={it.id} it={it} cur={cur} noteLabel={t('note')} onInc={inc} onDec={dec} onRemove={remove}
+                              onNote={openNote}/>
                     ))}
                     <div ref={end}/>
                 </div>
                 <footer>
-                    <div className="total"><span>{t('total')}</span><b>{money(order?.totalCents ?? 0, cur)}</b></div>
+                    {order && order.discountPct > 0 && (
+                        <div className="discount-lines">
+                            <div><span>{t('subtotal')}</span><span>{money(order.subtotalCents, cur)}</span></div>
+                            <div><span>{t('discountLine', {pct: order.discountPct})}{order.discountReason ? ` (${order.discountReason})` : ''}</span>
+                                <span>−{money(order.subtotalCents - order.totalCents, cur)}</span></div>
+                        </div>
+                    )}
+                    <div className="total"><span>{t('total')}
+                        {order && <button className="link-btn" onClick={async () => {
+                            await settled()
+                            if (orderRef.current) setDiscountOpen(true)
+                        }}>{order.discountPct > 0 ? t('changeDiscount') : t('discount')}</button>}</span>
+                        <b>{money(order?.totalCents ?? 0, cur)}</b></div>
                     <button className="btn primary big" disabled={!order}
                             onClick={() => openModal('pay')}>{t('requestPayment')}</button>
                 </footer>
@@ -329,6 +364,16 @@ export default function OrderScreen({table, mode, onBack, onMoved, onOrder}: {
                 </>}
             </section>
 
+            {noteFor && <NoteModal item={noteFor} onClose={() => setNoteFor(null)} onSave={(note) => {
+                const it = noteFor
+                setNoteFor(null)
+                void mutate((o) => o && {...o, items: o.items.map((x) => (x.id === it.id ? {...x, note} : x))},
+                    () => api.setItemNote(it.id, note))
+            }}/>}
+            {discountOpen && order && <DiscountModal order={order} onClose={() => setDiscountOpen(false)} onSave={(pct, reason) => {
+                setDiscountOpen(false)
+                void mutate(null, () => api.setDiscount(order.id, pct, reason))
+            }}/>}
             {modal === 'pay' && order && <PayModal order={order} onClose={() => setModal(null)} onDone={() => {
                 apply(null);
                 onBack()
@@ -361,6 +406,70 @@ export default function OrderScreen({table, mode, onBack, onMoved, onOrder}: {
 
 const EMPTY: Product[] = []
 
+/** Note on one order line. Quick choices for the usual requests, or free text. */
+function NoteModal({item, onClose, onSave}: { item: OrderItem; onClose: () => void; onSave: (note: string | null) => void }) {
+    const t = useT()
+    const [text, setText] = useState(item.note ?? '')
+    const quick = [t('noteNoSugar'), t('noteOatMilk'), t('noteDecaf'), t('noteExtraHot'), t('noteNoIce'), t('noteTakeaway')]
+    return (
+        <Modal title={t('noteTitle', {item: item.name})} onClose={onClose} focusField={false}>
+            <div className="chips">
+                {quick.map((q) => <button key={q} className={'chip' + (text === q ? ' on' : '')} onClick={() => setText(q)}>{q}</button>)}
+            </div>
+            <label className="field">{t('note')}
+                <input value={text} maxLength={60} placeholder={t('notePlaceholder')} onChange={(e) => setText(e.target.value)}/>
+            </label>
+            <div className="row2">
+                <button className="btn big" disabled={!item.note} onClick={() => onSave(null)}>{t('removeNote')}</button>
+                <button className="btn big primary" disabled={!text.trim() || text.trim() === item.note} onClick={() => onSave(text.trim())}>{t('saveNote')}</button>
+            </div>
+        </Modal>
+    )
+}
+
+/** Discount in % on the whole order. Staff see only what they may give (Settings → staff discount limit). */
+function DiscountModal({order, onClose, onSave}: {
+    order: Order; onClose: () => void; onSave: (pct: number, reason?: string) => void
+}) {
+    const {user, settings} = useApp()
+    const t = useT()
+    const limit = user.isAdmin ? 100 : Number(settings.staffMaxDiscount) || 0
+    const [pct, setPct] = useState(order.discountPct || Math.min(10, limit))
+    const [reason, setReason] = useState(order.discountReason ?? '')
+    const reasons = [t('reasonRegular'), t('reasonStaff'), t('reasonBirthday'), t('reasonComplaint'), t('reasonOnHouse')]
+    const steps = [5, 10, 15, 20, 25, 50, 100].filter((x) => x <= limit)
+    const cur = settings.currency
+    if (limit === 0) {
+        return (
+            <Modal title={t('discount')} onClose={onClose}>
+                <p className="mute para">{t('errNoDiscount')}</p>
+                {order.discountPct > 0 && <button className="btn big" onClick={() => onSave(0)}>{t('removeDiscount')}</button>}
+            </Modal>
+        )
+    }
+    return (
+        <Modal title={t('discountTitle', {table: order.tableName})} onClose={onClose} focusField={false}>
+            <div className="chips">
+                {steps.map((x) => <button key={x} className={'chip' + (pct === x ? ' on' : '')} onClick={() => setPct(x)}>{x}%</button>)}
+            </div>
+            {!user.isAdmin && <p className="mute">{t('staffLimitNote', {pct: limit})}</p>}
+            <div className="paytotal small"><span>{money(order.subtotalCents, cur)} − {pct}%</span>
+                <b>{money(applyDiscount(order.subtotalCents, pct), cur)}</b></div>
+            <div className="chips">
+                {reasons.map((r) => <button key={r} className={'chip' + (reason === r ? ' on' : '')} onClick={() => setReason(r)}>{r}</button>)}
+            </div>
+            <label className="field">{t('discountReason')}
+                <input value={reason} maxLength={40} onChange={(e) => setReason(e.target.value)}/>
+            </label>
+            <div className="row2">
+                <button className="btn big" disabled={!order.discountPct} onClick={() => onSave(0)}>{t('removeDiscount')}</button>
+                <button className="btn big primary" disabled={!pct || !reason.trim()}
+                        onClick={() => onSave(pct, reason.trim())}>{t('applyDiscount', {pct})}</button>
+            </div>
+        </Modal>
+    )
+}
+
 /** Quick "received" amounts for a cash payment: exact, then the next round notes above the total. */
 function cashSuggestions(total: number): number[] {
     const out = [total]
@@ -389,7 +498,7 @@ function PayModal({order, onClose, onDone, onPartial}: {
     const m = cardOn ? method : 'CASH'
 
     const picked = order.items.filter((i) => (pick[i.id] ?? 0) > 0)
-    const due = split ? picked.reduce((a, i) => a + i.priceCents * pick[i.id], 0) : order.totalCents
+    const due = split ? applyDiscount(picked.reduce((a, i) => a + i.priceCents * pick[i.id], 0), order.discountPct) : order.totalCents
     const got = received.trim() ? toCents(received) : NaN
     const change = Number.isFinite(got) ? got - due : null
     const setQty = (id: number, q: number, max: number): void => setPick((p) => ({...p, [id]: Math.max(0, Math.min(max, q))}))

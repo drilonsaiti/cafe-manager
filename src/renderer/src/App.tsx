@@ -13,11 +13,12 @@ import Login from './screens/Login'
 import Tables from './screens/Tables'
 import OrderScreen from './screens/Order'
 import History from './screens/History'
+import Cash from './screens/Cash'
 // Rarely used, admin-only screens are loaded the first time they are opened.
 const Reports = lazy(() => import('./screens/Reports'))
 const Admin = lazy(() => import('./screens/Admin'))
 
-type Screen = 'tables' | 'order' | 'history' | 'reports' | 'admin'
+type Screen = 'tables' | 'order' | 'history' | 'cash' | 'reports' | 'admin'
 
 function OrderEmptyPreview() {
     const {settings} = useApp()
@@ -149,6 +150,14 @@ export default function App() {
         return () => window.removeEventListener('resize', apply)
     }, [settings?.uiScale])
 
+    // After an admin logs in: products running low (tracked stock at or below the level set in Settings).
+    useEffect(() => {
+        if (!user?.isAdmin || mustSetPin) return
+        api.getAlerts().then((a) => {
+            if (a.lowStock.length) toast(translate(lang, 'lowStockLogin', {list: a.lowStock.map((p) => `${p.name} (${p.quantity})`).join(', ')}))
+        }).catch(() => undefined)
+    }, [user?.id, user?.isAdmin, mustSetPin]) // eslint-disable-line react-hooks/exhaustive-deps
+
     // The core asks for the PIN again before dangerous admin actions: one prompt for the whole app.
     const [pinAsk, setPinAsk] = useState<{ resolve: () => void; reject: (e: Error) => void } | null>(null)
     useEffect(() => {
@@ -244,7 +253,8 @@ export default function App() {
         )
     }
     const tabs: [Screen, string, boolean][] = [
-        ['tables', t('tables'), true], ['history', t('orders'), true], ['reports', t('reports'), !!user.isAdmin], ['admin', t('settings'), !!user.isAdmin]
+        ['tables', t('tables'), true], ['history', t('orders'), true], ['cash', t('cashTab'), true],
+        ['reports', t('reports'), !!user.isAdmin], ['admin', t('settings'), !!user.isAdmin]
     ]
     const onTables = screen === 'tables' || screen === 'order'
     const active: Screen = onTables ? 'tables' : screen
@@ -292,6 +302,7 @@ export default function App() {
                             <OrderScreen key={table.id} table={table} mode="page" onBack={closeOrder} onMoved={moved}
                                          onOrder={patchTable}/>}
                         {screen === 'history' && <History/>}
+                        {screen === 'cash' && <Cash/>}
                         <Suspense fallback={null}>
                             {screen === 'reports' && user.isAdmin ? <Reports/> : null}
                             {screen === 'admin' && user.isAdmin ? <Admin/> : null}
